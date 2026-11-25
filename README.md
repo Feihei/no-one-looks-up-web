@@ -90,6 +90,15 @@ npm run android:run    # build + 同步 + 装到已连接的设备上跑
 
 应用 id `com.noone.looksup`，竖屏锁定（抬头看天的画面在竖屏里更满）。
 
+## 文档
+
+| 文档 | 内容 |
+|------|------|
+| [`AGENTS.md`](AGENTS.md) | 代理工作守则：硬性约束、验证手法、已知的坑 |
+| [`docs/architecture.md`](docs/architecture.md) | 总体架构：层职责、世界生成管线、渲染五段管线 |
+| [`docs/adr-0001-web-build.md`](docs/adr-0001-web-build.md) | Web 版技术选型 ADR |
+| [`docs/progress-2026-11-24.md`](docs/progress-2026-11-24.md) | 最近一轮渲染修复交接 + 剩余 backlog |
+
 ## 目录
 
 ```
