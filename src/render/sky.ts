@@ -20,6 +20,7 @@
 
 import * as THREE from 'three';
 
+import { environmentRadiance } from './environment';
 import atmosphereGlsl from './shaders/atmosphere.glsl?raw';
 import noiseGlsl from './shaders/noise.glsl?raw';
 import skyLutFrag from './shaders/skyLut.frag.glsl?raw';
@@ -85,6 +86,15 @@ export interface SkyOptions {
   classic?: boolean;
   /** Weight of the history in the temporal resolve, 0 disables it. */
   temporalBlend?: number;
+  /**
+   * Called whenever the environment map is rebuilt.
+   *
+   * `PMREMGenerator` hands back a *new* render target each time, so anything
+   * holding the old texture (the scene's `environment`, in practice) goes stale
+   * the moment the map is rebaked. A caller that swaps the cover must take the
+   * new texture from here, or the light will silently stay at the old bake.
+   */
+  onEnvironment?: (texture: THREE.Texture) => void;
 }
 
 export class SkyRenderer {
@@ -121,7 +131,10 @@ export class SkyRenderer {
     -Math.cos(SUN_ELEVATION) * Math.cos(SUN_AZIMUTH),
   ).normalize();
 
-  private readonly options: Required<SkyOptions>;
+  private readonly options: Required<Omit<SkyOptions, 'onEnvironment'>>;
+
+  /** Not part of `options`: `Required<>` would turn it into a function. */
+  private readonly onEnvironment: ((texture: THREE.Texture) => void) | undefined;
 
   private environmentRT: THREE.WebGLRenderTarget | null = null;
 
@@ -136,6 +149,8 @@ export class SkyRenderer {
   private weatherStats: Record<string, number> = {};
   private readonly skyIrradiance = new THREE.Vector3(0.05, 0.07, 0.1);
   private readonly drift = new THREE.Vector2();
+  /** The clear colour of the renderer, kept while the scene pass runs. */
+  private readonly clearColor = new THREE.Color();
 
   constructor(renderer: THREE.WebGLRenderer, options: SkyOptions = {}) {
     this.options = {
@@ -151,6 +166,7 @@ export class SkyRenderer {
       classic: options.classic ?? true,
       temporalBlend: options.temporalBlend ?? 0.5,
     };
+    this.onEnvironment = options.onEnvironment;
 
     this.renderer = renderer;
 
@@ -307,7 +323,11 @@ export class SkyRenderer {
         uDetailNoise: { value: this.detailNoiseRT.texture },
         uWeather: { value: this.weatherRT.texture },
         uSunLut: { value: this.sunLutRT.texture },
-        uSceneTexel: { value: new THREE.Vector2() },
+        // The cloud pass's own texel size: it needs the size of the block a
+        // march pixel covers to clip the cloud conservatively.
+        uMarchTexel: {
+          value: new THREE.Vector2(1 / this.cloudRT.width, 1 / this.cloudRT.height),
+        },
         uInvViewProj: { value: new THREE.Matrix4() },
         uCameraPos: { value: new THREE.Vector3() },
         uCameraForward: { value: new THREE.Vector3() },
@@ -377,6 +397,8 @@ export class SkyRenderer {
         uTexel: { value: new THREE.Vector2() },
         uBlend: { value: this.options.temporalBlend },
         uHasHistory: { value: 0 },
+        uNear: { value: 0.5 },
+        uFar: { value: 80000 },
       },
       depthTest: false,
       depthWrite: false,
@@ -409,6 +431,32 @@ export class SkyRenderer {
     return this.sunDir;
   }
 
+  /** The cloud cover the sky is running at, 0..1. */
+  get cover(): number {
+    return this.options.cover;
+  }
+
+  /**
+   * Changes the cloud cover and rebakes what depends on it.
+   *
+   * Two things are cover-dependent and baked rather than per-frame: the
+   * coverage quantile that turns the weather field into a deck, and the
+   * environment map the street is lit by. Rebaking both is a one-off cost of a
+   * few milliseconds — cheap enough to call on a weather change, far too
+   * expensive to call per frame — so it is not wired into the render loop.
+   */
+  setCover(cover: number): void {
+    const next = Math.min(1, Math.max(0, cover));
+    if (next === this.options.cover) return;
+    this.options.cover = next;
+    this.cloudMat.uniforms.uCover.value = next;
+    this.weatherMat.uniforms.uCover.value = next;
+    // The threshold is a quantile of the weather field, so the whole map's
+    // coverage has to be re-solved before the environment can be rebuilt.
+    this.computeWeatherThreshold();
+    this.buildEnvironment();
+  }
+
   /** The sky as an environment map, so the street is lit by the sky itself. */
   get environment(): THREE.Texture | null {
     return this.environmentRT?.texture ?? null;
@@ -422,10 +470,25 @@ export class SkyRenderer {
    * pick it up. Three's equirect convention puts the longitude at
    * `atan2(z, x)`, the LUT's at `atan2(x, -z)`, so the columns are shifted by
    * a quarter turn before the map is built.
+   *
+   * The LUT itself is a *clear* sky, so the cloud deck is folded in here (see
+   * `environment.ts`): without it a fully overcast dusk would light the walls
+   * like a clear one, and the street would not darken under the clouds. The
+   * cover is uniform over the dome on purpose — the IBL is one blurred
+   * average, and a low-frequency deck is all it can resolve.
    */
   private buildEnvironment(): void {
     const data = new Float32Array(SKY_LUT_WIDTH * SKY_LUT_HEIGHT * 4);
     this.renderer.readRenderTargetPixels(this.skyMsRT, 0, 0, SKY_LUT_WIDTH, SKY_LUT_HEIGHT, data);
+
+    // The cosine-weighted irradiance divided by pi is the dome's mean
+    // radiance, which is the unit `cloudGlow` is expressed in.
+    const average: [number, number, number] = [
+      this.skyIrradiance.x / Math.PI,
+      this.skyIrradiance.y / Math.PI,
+      this.skyIrradiance.z / Math.PI,
+    ];
+    const cover = this.options.cover;
 
     const shift = SKY_LUT_WIDTH / 4;
     const shifted = new Float32Array(data.length);
@@ -433,9 +496,14 @@ export class SkyRenderer {
       for (let x = 0; x < SKY_LUT_WIDTH; x++) {
         const src = (y * SKY_LUT_WIDTH + ((x + shift) % SKY_LUT_WIDTH)) * 4;
         const dst = (y * SKY_LUT_WIDTH + x) * 4;
-        shifted[dst] = data[src];
-        shifted[dst + 1] = data[src + 1];
-        shifted[dst + 2] = data[src + 2];
+        const radiance = environmentRadiance(
+          [data[src], data[src + 1], data[src + 2]],
+          average,
+          cover,
+        );
+        shifted[dst] = radiance[0];
+        shifted[dst + 1] = radiance[1];
+        shifted[dst + 2] = radiance[2];
         shifted[dst + 3] = 1;
       }
     }
@@ -452,9 +520,14 @@ export class SkyRenderer {
 
     const pmrem = new THREE.PMREMGenerator(this.renderer);
     pmrem.compileEquirectangularShader();
+    const previous = this.environmentRT;
     this.environmentRT = pmrem.fromEquirectangular(source);
     pmrem.dispose();
     source.dispose();
+    // A rebake replaces the texture: the holder of the old one has to be told,
+    // and the old target has to go, or every cover change leaks a PMREM chain.
+    this.onEnvironment?.(this.environmentRT.texture);
+    previous?.dispose();
   }
 
   private makeVolume(size: number): THREE.WebGL3DRenderTarget {
@@ -645,6 +718,8 @@ export class SkyRenderer {
     this.cloudMat.uniforms.uFar.value = camera.far;
     this.resolveMat.uniforms.uNear.value = camera.near;
     this.resolveMat.uniforms.uFar.value = camera.far;
+    this.temporalMat.uniforms.uNear.value = camera.near;
+    this.temporalMat.uniforms.uFar.value = camera.far;
 
     const invViewProj = this.resolveMat.uniforms.uInvViewProj.value;
     invViewProj
@@ -666,8 +741,18 @@ export class SkyRenderer {
 
     this.updateWeather(camera.position);
 
+    // The scene pass clears to transparent black: the alpha channel is then
+    // the fraction of the pixel the geometry covers, and the resolve pass
+    // uses it to cut the sky and the cloud at the silhouette. The clear is
+    // restored afterwards so the rest of the frame is unaffected.
+    const clearColor = this.renderer.getClearColor(this.clearColor);
+    const clearAlpha = this.renderer.getClearAlpha();
+    this.renderer.setClearColor(0x000000, 0);
+
     this.renderer.setRenderTarget(this.sceneRT);
     this.renderer.render(scene, camera);
+
+    this.renderer.setClearColor(clearColor, clearAlpha);
 
     this.quad.material = this.cloudMat;
     this.renderer.setRenderTarget(this.cloudRT);
@@ -782,9 +867,12 @@ export class SkyRenderer {
     );
     this.resolveRT.setSize(size.x, size.y);
     for (const rt of this.historyRT) rt.setSize(size.x, size.y);
-    // The cloud pass dilates the scene depth by one full-res texel, so it
-    // needs the depth texture's own texel size.
-    this.cloudMat.uniforms.uSceneTexel.value.set(1 / size.x, 1 / size.y);
+    // The cloud pass clips its march by the block a march pixel covers, so it
+    // needs the cloud target's own texel size.
+    this.cloudMat.uniforms.uMarchTexel.value.set(
+      1 / this.cloudRT.width,
+      1 / this.cloudRT.height,
+    );
     // The history was sized for the old buffer; it cannot be reprojected.
     this.hasHistory = false;
   }

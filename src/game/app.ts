@@ -123,6 +123,12 @@ export class Game {
       marchScale: quality.marchScale,
       cover: 0.5,
       exposure: 1.0,
+      // The environment is rebaked on a cover change, and the rebake hands
+      // back a new texture; the scene has to follow it or the light stays
+      // frozen at the previous bake.
+      onEnvironment: (texture) => {
+        this.scene.environment = texture;
+      },
     });
 
     // The dusk sky is the street's main light: the sun rakes it from the
@@ -251,6 +257,10 @@ export class Game {
     this.camera.aspect = width / height;
     this.camera.updateProjectionMatrix();
     this.sky.resize();
+    // The wires keep a screen-space minimum width, so they need the size of a
+    // device pixel: the drawing buffer's height, not the CSS one.
+    const buffer = this.renderer.getDrawingBufferSize(new THREE.Vector2());
+    this.props.setViewport(buffer.y, this.camera.fov);
   }
 
   /** The walker's state, for the HUD and the save. */
@@ -343,6 +353,9 @@ export class Game {
       this.camera.updateMatrixWorld();
 
       this.props.update(this.camera.position);
+      // A season swap bakes its leaf geometry a few batches per frame; this
+      // is a no-op unless a swap is in flight.
+      this.trees.update();
 
       // The gyroscope drives the view while the look area is idle: a drag
       // always wins, and it suspends the tilt for a moment afterwards.

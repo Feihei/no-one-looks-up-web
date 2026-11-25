@@ -22,7 +22,7 @@ uniform sampler3D uDetailNoise;
 uniform sampler2D uWeather;
 uniform sampler2D uSunLut;
 
-uniform vec2 uSceneTexel;
+uniform vec2 uMarchTexel;
 
 uniform mat4 uInvViewProj;
 uniform vec3 uCameraPos;
@@ -75,17 +75,22 @@ float hash12(vec2 p) {
   return fract((p3.x + p3.y) * p3.z);
 }
 
-// The scene depth dilated by one full-res texel: the nearest of the five
-// taps wins, so the cloud's depth cut extends just past a silhouette. The
-// march runs below full resolution, and without this the bilinear upsample
-// bleeds cloud radiance one texel past every building edge — a bright rim
-// on each silhouette against the sky.
-float sceneDepthDilated(vec2 uv) {
-  float d = texture(uSceneDepth, uv).r;
-  d = min(d, texture(uSceneDepth, uv + vec2(uSceneTexel.x, 0.0)).r);
-  d = min(d, texture(uSceneDepth, uv - vec2(uSceneTexel.x, 0.0)).r);
-  d = min(d, texture(uSceneDepth, uv + vec2(0.0, uSceneTexel.y)).r);
-  d = min(d, texture(uSceneDepth, uv - vec2(0.0, uSceneTexel.y)).r);
+// The depth of this march pixel, taken at the farthest of its four corners.
+//
+// The march runs below full resolution, so one march pixel covers a block of
+// the screen. The cloud has to fill that block right up to a silhouette,
+// otherwise the block next to a building comes out empty and the bilinear
+// upsample spreads that hole into a bright strip of bare sky along every
+// building edge. So the clip is conservative: the cloud is only cut where
+// the whole block is covered by geometry. The resolve pass then cuts it back
+// to the exact silhouette, at full resolution (see resolve.frag.glsl).
+float sceneDepthConservative(vec2 uv) {
+  vec2 e = uMarchTexel * 0.5;
+  float d = 0.0;
+  d = max(d, texture(uSceneDepth, uv + vec2(-e.x, -e.y)).r);
+  d = max(d, texture(uSceneDepth, uv + vec2(e.x, -e.y)).r);
+  d = max(d, texture(uSceneDepth, uv + vec2(-e.x, e.y)).r);
+  d = max(d, texture(uSceneDepth, uv + vec2(e.x, e.y)).r);
   return d;
 }
 
@@ -366,7 +371,7 @@ void main() {
     return;
   }
 
-  float depth = sceneDepthDilated(vUv);
+  float depth = sceneDepthConservative(vUv);
   float sceneDist = 1e9;
   if (depth < 1.0) {
     float z = depth * 2.0 - 1.0;

@@ -20,6 +20,14 @@ uniform mat4 uPrevViewProj;
 uniform vec2 uTexel;
 uniform float uBlend;
 uniform float uHasHistory;
+uniform float uNear;
+uniform float uFar;
+
+// The view distance of a depth sample, in metres.
+float linearDepth(float depth) {
+  float z = depth * 2.0 - 1.0;
+  return (2.0 * uNear * uFar) / (uFar + uNear - z * (uFar - uNear));
+}
 
 void main() {
   vec3 current = texture(uCurrent, vUv).rgb;
@@ -27,11 +35,20 @@ void main() {
   // The neighbourhood the history is clamped to: the min and max of the
   // 3x3 around the pixel. Anything outside it is a disocclusion and is
   // dropped rather than smeared.
+  //
+  // The neighbours across a silhouette are left out of the clamp. A bright
+  // sky next to a dark wall would otherwise let the history carry the sky's
+  // brightness into the wall, and the wall's edge would glow.
+  float centerZ = linearDepth(texture(uDepth, vUv).r);
+  float tolerance = max(centerZ * 0.05, 1.0);
   vec3 lo = current;
   vec3 hi = current;
   for (int y = -1; y <= 1; y++) {
     for (int x = -1; x <= 1; x++) {
-      vec3 s = texture(uCurrent, vUv + vec2(float(x), float(y)) * uTexel).rgb;
+      vec2 uv = vUv + vec2(float(x), float(y)) * uTexel;
+      float z = linearDepth(texture(uDepth, uv).r);
+      if (abs(z - centerZ) > tolerance) continue;
+      vec3 s = texture(uCurrent, uv).rgb;
       lo = min(lo, s);
       hi = max(hi, s);
     }

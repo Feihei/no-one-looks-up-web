@@ -76,22 +76,30 @@ void main() {
   }
 
   vec3 sky = skyColor(dir);
-  vec3 background;
-  if (depth < 1.0) {
-    vec3 scene = texture(uSceneColor, vUv).rgb;
-    // Aerial perspective: the dusk haze between the camera and the street.
-    float haze = 1.0 - exp(-sceneDist / uFogDistance);
-    background = mix(scene, sky * 0.85, haze);
-  } else {
-    background = sky;
-  }
+
+  // The scene pass cleared to transparent black and the geometry wrote its
+  // own alpha, so this is the fraction of the pixel the geometry covers: the
+  // silhouette, at full resolution, with the MSAA coverage included. The sky
+  // and the cloud are behind that, so they only show through the rest.
+  vec4 scene = texture(uSceneColor, vUv);
+  float coverage = scene.a;
+
+  // The aerial perspective: the dusk haze between the camera and the street.
+  float haze = 1.0 - exp(-sceneDist / uFogDistance);
+  // The geometry, hazed. Its own colour is already weighted by the coverage,
+  // so only the hazy part carries it.
+  vec3 geometry = scene.rgb * (1.0 - haze) + coverage * sky * 0.85 * haze;
 
   vec4 cloud = texture(uCloud, vUv);
   if (uDebug > 0) {
     fragColor = vec4(clamp(cloud.rgb, 0.0, 1.0), 1.0);
     return;
   }
-  vec3 color = background * cloud.a + cloud.rgb;
+  // The sky behind the geometry, with the cloud in front of it. The cloud is
+  // marched below full resolution, so it is cut by the full-res coverage
+  // rather than by its own half-res silhouette: that keeps the edge of every
+  // building crisp and leaves no bright rim along it.
+  vec3 color = geometry + (1.0 - coverage) * (sky * cloud.a + cloud.rgb);
   color *= uExposure;
   // The tonemap works on linear radiance; the sRGB encode happens in the
   // blit, after the temporal resolve.

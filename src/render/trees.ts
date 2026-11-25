@@ -320,6 +320,21 @@ interface TreeBatch {
   leaves: THREE.InstancedMesh;
 }
 
+/** The bake seed of one batch's leaf cards; stable across seasons. */
+function leafSeed(species: number, variant: number): number {
+  return 0x1eaf0000 + species * 97 + variant;
+}
+
+/**
+ * How long one `update()` may spend rebaking leaves, in milliseconds.
+ *
+ * One (species, variant) batch takes 1–3 ms on a desktop, so a swap of the
+ * whole world is spread over a dozen frames instead of landing as a single
+ * 25 ms stall. The budget is checked after each batch, so progress never
+ * stalls on a slow machine.
+ */
+const REBAKE_BUDGET_MS = 3.0;
+
 /** The trees of one world, baked and instanced. */
 export class TreeField {
   private readonly group = new THREE.Group();
@@ -328,6 +343,12 @@ export class TreeField {
   private readonly woodMaterial: THREE.MeshBasicMaterial;
   /** The crossed cards one leaf cluster is drawn with. */
   private readonly cardsPerCluster: number;
+  /** Leaf geometry already baked, keyed by (batch, density): a swap back is free. */
+  private readonly leafCache = new Map<string, THREE.BufferGeometry>();
+  /** The batches whose leaves still have to be rebaked for the current swap. */
+  private pending: { batch: TreeBatch; density: number; swap: number }[] = [];
+  /** Bumped on every swap, so a queued batch from an older swap can be dropped. */
+  private swap = 0;
 
   constructor(trees: readonly PlacedTree[], season: SeasonParams, options: TreeOptions = {}) {
     this.group.name = 'trees';
@@ -365,12 +386,7 @@ export class TreeField {
       const wood = new THREE.InstancedMesh(baked.wood, this.woodMaterial, batch.length);
       wood.name = `wood_${species}_${variant}`;
       const leaves = new THREE.InstancedMesh(
-        bakeLeaves(
-          baked.skeleton,
-          season.leafDensity,
-          0x1eaf0000 + species * 97 + variant,
-          this.cardsPerCluster,
-        ),
+        this.leafGeometry(baked.skeleton, species, variant, season.leafDensity),
         this.leafMaterial,
         batch.length,
       );
@@ -389,22 +405,112 @@ export class TreeField {
   }
 
   /**
-   * Swaps the season: the foliage tint follows the season table, and the
-   * leaf density collapses the cards (winter leaves bare branches).
+   * Swaps the season.
+   *
+   * The tint is a material uniform and lands immediately. The leaf geometry is
+   * the expensive half (each batch is a few thousand cards of a fresh skeleton),
+   * so it is queued: `update()` bakes a few batches per frame out of a small
+   * time budget. The player sees the new tint at once and the crowns thinning
+   * over the next frames, instead of one 25 ms freeze.
+   *
+   * The density, not the season name, decides the geometry: two seasons that
+   * collapse the crown the same way share one bake, and the cache makes
+   * swapping back and forth free.
    */
   setSeason(season: SeasonParams): void {
+    this.swap++;
     this.leafMaterial.color.copy(foliageLinearColor(season));
     this.leafMaterial.needsUpdate = true;
+    const density = season.leafDensity;
+    const swap = this.swap;
     this.batches.forEach((batch) => {
-      batch.leaves.geometry = bakeLeaves(
-        batch.baked.skeleton,
-        season.leafDensity,
-        0x1eaf0000 + batch.species * 97 + batch.variant,
-        this.cardsPerCluster,
-      );
-      batch.leaves.visible = season.leafDensity > 0;
-      this.writeBatch(batch);
+      // Winter wants no cards at all: hide them now and skip the bake.
+      if (density <= 0) {
+        batch.leaves.visible = false;
+        return;
+      }
+      const cached = this.leafCache.get(this.cacheKey(batch, density));
+      if (cached) {
+        this.applyLeafGeometry(batch, cached);
+        return;
+      }
+      // No bake for this density yet. The old crown stays on screen (the tint
+      // already changed) until its batch is rebaked: a few frames of the old
+      // density is far less visible than a crown vanishing and growing back.
     });
+    this.pending = this.batches
+      .filter((batch) => density > 0 && !this.leafCache.has(this.cacheKey(batch, density)))
+      .map((batch) => ({ batch, density, swap }));
+  }
+
+  /**
+   * Advances a pending season swap by one frame's worth of baking.
+   *
+   * Call once per frame from the game loop. It does nothing unless a swap is
+   * still in flight, and it stops after `REBAKE_BUDGET_MS` so the frame that
+   * carries a rebake stays close to the steady-state frame time.
+   */
+  update(): void {
+    if (this.pending.length === 0) return;
+    const deadline = performance.now() + REBAKE_BUDGET_MS;
+    while (this.pending.length > 0) {
+      const next = this.pending[0];
+      this.pending.shift();
+      // A newer swap landed while this one was queued: its density is the one
+      // the player asked for, so the stale batch is dropped, not applied.
+      if (next.swap !== this.swap) continue;
+      this.applyLeafGeometry(
+        next.batch,
+        this.leafGeometry(
+          next.batch.baked.skeleton,
+          next.batch.species,
+          next.batch.variant,
+          next.density,
+        ),
+      );
+      // The instance matrices do not depend on the season (the bake already
+      // collapsed to this density), so they are untouched here.
+      if (performance.now() >= deadline) break;
+    }
+  }
+
+  /** Whether a season swap is still baking its leaf geometry. */
+  get rebaking(): boolean {
+    return this.pending.length > 0;
+  }
+
+  /** Swaps one batch's leaf geometry and re-fits its instance bounds. */
+  private applyLeafGeometry(batch: TreeBatch, geometry: THREE.BufferGeometry): void {
+    batch.leaves.geometry = geometry;
+    batch.leaves.visible = true;
+    // The instance bounding sphere is derived from the geometry's, so an
+    // unrefitted batch would be culled against last season's crown.
+    batch.leaves.computeBoundingSphere();
+  }
+
+  /** The cache key of one batch's leaves at one density. */
+  private cacheKey(batch: TreeBatch, density: number): string {
+    return `${batch.species}:${batch.variant}:${density}`;
+  }
+
+  /** The leaf geometry of one batch at one density, baked once. */
+  private leafGeometry(
+    skeleton: TreeSkeleton,
+    species: number,
+    variant: number,
+    density: number,
+  ): THREE.BufferGeometry {
+    const key = `${species}:${variant}:${density}`;
+    const cached = this.leafCache.get(key);
+    if (cached) return cached;
+    const geometry = bakeLeaves(
+      skeleton,
+      density,
+      leafSeed(species, variant),
+      this.cardsPerCluster,
+    );
+    this.leafCache.set(key, geometry);
+    return geometry;
   }
 
   /**
