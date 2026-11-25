@@ -43,17 +43,18 @@ src/game/    玩法壳：输入（键鼠/触屏/陀螺仪）、画质档、主�
 五段离屏链，最后一段才进画布：
 
 ```
-scene  ──► sceneRT (HalfFloat + 4x MSAA + 深度纹理)
-           │
+scene  ──► sceneRT (HalfFloat + 4x MSAA + 深度纹理，清成透明黑)
+           │            alpha 通道 = 几何覆盖率（MSAA 解析后的覆盖比例）
            ├─► cloudRT   云 march，0.42/0.5 分辨率，粗细两级步进 + 六次光锥采样
            │             密度 = 周期噪声体(Perlin-Worley base 2048m / detail 512m)
            │             × 天气图(16km 周期 coverage/dome) × 高度梯度
-           │             sceneDepthDilated(uSceneTexel) 把深度裁剪越出剪影一个纹素
+           │             sceneDepthConservative：按 march 像素四角的**最远**深度裁剪，
+           │             云一直填到剪影前，不被剪影掏空
            │
-           ├─► resolveRT 合成：天空 LUT + aerial perspective(haze) + 云的 radiance/transmittance
-           │             → 曝光 → ACES
+           ├─► resolveRT 合成：几何×覆盖率 + (天空 LUT + 云)×(1-覆盖率)
+           │             + aerial perspective(haze) → 曝光 → ACES
            │
-           ├─► historyRT 时域重投影（prevViewProj），3×3 clamp，
+           ├─► historyRT 时域重投影（prevViewProj），3×3 clamp（只取同一距离的邻居）
            │             重投影距离平方加权（防走动拖影）
            │
            └─► blit      线性 radiance → sRGB，唯一一次编码进画布
@@ -61,11 +62,16 @@ scene  ──► sceneRT (HalfFloat + 4x MSAA + 深度纹理)
 
 天空本身来自两张 LUT：512×256 大气单散射（+ 一阶多次散射填蓝调）与 64×1 太阳透射率；天空再经 PMREM 烘成环境贴图点亮街道（`environmentIntensity 1.0`——美术红线是"剪影暗楼"，别抬这个值）。
 
+环境图在烘焙前按**云量**调制（`render/environment.ts`：透射衰减 + 向灰靠拢减蓝 + 云底自发光），否则全阴时街道仍按晴天受光。`sky.setCover()` 会重算覆盖阈值并重烘环境图；注意 `PMREMGenerator` 每次返回新 RT，必须经 `onEnvironment` 回调交回给 `scene.environment`。
+
+**剪影为什么必须是满分辨率的**：云在半分辨率下 march，剪影在满分辨率下。两者边界对不齐时，线性上采样会把"没有云"的空洞摊成一条 1–2 px 的裸天空亮边（黄昏的裸天空比云亮得多，于是读成"剪影在发光"）。所以：云 march 按**保守**深度裁剪（只在整个 march 像素都被几何盖住时才剪），几何与背景的合成则交给**满分辨率覆盖率**——场景通道清成透明黑，材质写 alpha=1，MSAA 解析后的 alpha 就是精确覆盖率。
+
 ### 建筑的画法
 
 - `facadeTexture.ts` 在运行时 canvas 烘贴图：每 style 3 档 wear（墙变暗/积垢/亮灯率递减），albedo + emissive 两张（emissive 黑底只画亮窗）；1 张 = 4 开间 × 4 层，窗户物理尺寸恒定。
 - `city.ts` 把同 style×wear 的楼合并成一个 BufferGeometry；每栋楼的亮度/冷暖用顶点色染（hash 于位置）；女儿墙并入楼体，大屋顶的空调/水箱箱体并入 roofs 网格。
-- 树是骨架烘焙的 instanced 卡片（alphaTest 剪影），街具（灯杆/灯臂/灯头）是 instanced mesh，灯头按距离 smoothstep 淡出，电线是 LineSegments。
+- 树是骨架烘焙的 instanced 卡片（alphaTest 剪影）。切季节只换色调 uniform，叶几何按 3 ms/帧的预算分帧重烘，并按 (species, variant, density) 缓存——初建 27 ms 的同步卡顿已消除。
+- 街具（灯杆/灯臂/灯头）是 instanced mesh，灯头按距离 smoothstep 淡出。电线是**朝向相机的条带**（一个 draw call 覆盖全城），不是 `LineSegments`：GL 线恒定 1 px，走动会在像素行间跳；条带带屏幕空间最小宽度（1.6 px），否则会从 4x MSAA 采样点之间漏成珠链。
 
 ## 画质档（`src/game/quality.ts`）
 
@@ -83,4 +89,4 @@ scene  ──► sceneRT (HalfFloat + 4x MSAA + 深度纹理)
 
 ## 当前状态与待办
 
-渲染四症状（天空拼缝/剪影亮边/纸板感/反光）已于 2026-11-23–24 定位并修复（提交 `9d79777`、`518edb9`），细节与验证手法见 [progress-2026-11-24](progress-2026-11-24.md)。剩余 backlog：切季节分帧重建、电线闪烁、天空 IBL 不含云。
+渲染四症状（天空拼缝/剪影亮边/纸板感/反光）已于 2026-11-23–24 定位并修复（提交 `9d79777`、`518edb9`）；2026-11-25 清掉 backlog 前三项（切季分帧重烘、电线条带、IBL 按云量调制）。细节与验证手法见 [progress-2026-11-24](progress-2026-11-24.md) 的第四轮。剩余：全阴时云底硬边、`setCover()` 尚未接入游戏、立面近景 mip、`uTime` 精度。

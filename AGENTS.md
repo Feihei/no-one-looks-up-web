@@ -11,12 +11,15 @@
 5. **黄昏美术目标**：剪影暗楼 + 自发光亮窗 + 体积云。别把 `environmentIntensity` 调回去抬亮墙面；亮窗走 emissiveMap（黑底画亮窗），不走 albedo 提亮。
 6. **视角带固定**：pitch 22.55°–60°、yaw ±10°（`src/core/player.ts`），美术与玩法都按这个带子调的。
 7. 世界尺度常量在 `src/core/constants.ts`（50 m 格、16×16 = 0.8 km），与 Rust 端同值——不要单方面改。
+8. **剪影在满分辨率合成**：场景通道清成透明黑，alpha 通道就是几何覆盖率（材质写 alpha=1，MSAA 解析后精确）；云在半分辨率 march，按**保守**深度裁剪（`sceneDepthConservative`）。改 resolve 合成或改云的裁剪方式前，先看 progress 文档的《剪影亮边，第三轮根治》——用二值深度或"把裁剪推出剪影"的膨胀都会在每个天际线上镶一条亮边。
+9. **细长物体不要用 GL 线**：`LineSegments` 在 WebGL 里恒定 1 设备像素、亚像素覆盖率只有一半，走动时会在像素行之间跳（实测亮度抖动 85.7%）。电线已换成朝向相机的条带（`props.ts`），且必须保留**屏幕空间最小宽度**（`WIRE_MIN_PIXELS`）——窄于约 1.2 px 会从 4x MSAA 的采样点之间漏过去，断成珠链。
+10. **环境图重烘要交回新纹理**：`PMREMGenerator.fromEquirectangular()` 每次返回**新的** render target，`scene.environment` 不会自动跟随。`sky.setCover()` 走 `onEnvironment` 回调交新纹理并 `dispose()` 旧的；漏了这步，重烘会静默无效（表现为"改了没反应"）。
 
 ## 怎么验证改动
 
 ```bash
 npx tsc --noEmit     # 类型
-npx vitest run       # src/core 的 62 个测试
+npx vitest run       # src/core 62 个 + src/render/environment 14 个，共 76
 npm run dev          # http://localhost:5173
 ```
 
@@ -31,6 +34,15 @@ node tools/cdp-shot.mjs                                 # 天空实验室
 - 画质强制：`GAME_URL=http://localhost:5173/?debug=1&quality=high`
 - 云场逐层排查：`g.sky.cloudMat.uniforms.uDebug.value = 1..8`（密度/profile/composite/coverage/dome/shape/detail/lf）
 - repro 机位（历史上拼缝问题的复现点）：`{x:51,z:332}, yaw 0.35, pitch 22.5°`
+
+剪影类问题（亮边/漏光/锯齿）用像素剖面查，别只靠眼睛：
+
+```bash
+CONFIGS='[{"name":"base"}]' SHOT_CLIP=600,200,240,360 PROBE_ROWS=250 PROBE_X=250:123:137 \
+  node tools/rim-probe.mjs
+```
+
+`CONFIGS` 每项可带 `eval`（改管线参数做对照）、`wait`、`after`；输出是 1x/4x 裁剪图 + 沿剪影的逐像素 RGB。
 
 ## 已知的坑
 
@@ -49,6 +61,8 @@ node tools/cdp-shot.mjs                                 # 天空实验室
 | [docs/adr-0001-web-build.md](docs/adr-0001-web-build.md) | Web 版技术选型 ADR（天空管线、与 Bevy 端的分工） |
 | [docs/progress-2026-11-24.md](docs/progress-2026-11-24.md) | 最近一轮渲染问题诊断与修复的交接记录 + 剩余 backlog |
 
-## 当前待办（2026-11-24）
+## 当前待办（2026-11-25）
 
-剩余 backlog 按影响排序：①切季节主线程同步重建树叶几何（卡帧）；②电线 1px LineSegments 走动闪烁（需换条带/管几何）；③天空 IBL 烘焙不含云（做动态天气前要重烘或按 cover 调制）。详见 progress 文档。
+2026-11-25 已清掉原先的前三项：切季改为分帧预算重烘（同步 27 ms → 0.1 ms）、电线换成面向相机的条带（亮度抖动 85.7% → 0%）、环境图按 cover 调制并新增 `sky.setCover()`。详见 progress 文档《第四轮》。
+
+剩余按影响排序：①全阴（cover=1）时云底有一条硬直边界，已确认来自云 march 的密度剖面而非 IBL，属云的形态问题；②`setCover()` 还没接进游戏（cover 仍固定 0.5），做动态天气需要一个天气驱动 + 重烘节流；③立面 512px 贴图极近景仍有 1-2 纹素过渡（mip 正常行为）；④小项 `uTime` 精度、wear 的 emissive 亮度。
