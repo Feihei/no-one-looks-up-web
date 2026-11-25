@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">No One Looks Up</string>
+    <string name="title_activity_main">No One Looks Up</string>
+    <string name="package_name">com.noone.looksup</string>
+    <string name="custom_url_scheme">com.noone.looksup</string>
+</resources>

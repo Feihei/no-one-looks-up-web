@@ -1,0 +1,192 @@
+/**
+ * Procedural facade textures.
+ *
+ * The Bevy build bakes the facade atlases offline (a whole PBR pipeline with
+ * surface maps); the web build draws them at runtime on a canvas. The rhythm
+ * is the same: one tile holds four bays by four floors, so the window
+ * pattern repeats every fourth bay and the eye reads variation instead of a
+ * wallpaper.
+ *
+ * The window geometry comes from the Rust build's per-style table: the window
+ * width as a fraction of the bay, its vertical band inside the floor, the
+ * number of panes and the share of blank and lit bays.
+ */
+
+import * as THREE from 'three';
+
+import { type FacadeStyle } from '../core/facade';
+
+/** Bays per texture tile. */
+export const BAYS_PER_TILE = 4;
+/** Floors per texture tile. */
+export const FLOORS_PER_TILE = 4;
+
+const TILE_PX = 256;
+const BAY_PX = TILE_PX / BAYS_PER_TILE;
+const FLOOR_PX = TILE_PX / FLOORS_PER_TILE;
+
+interface WindowSpec {
+  /** Window width / bay width. */
+  width: number;
+  /** Window top, from the floor band's ceiling (the tile's v = 0). */
+  top: number;
+  /** Window bottom, from the floor band's ceiling. */
+  bottom: number;
+  /** Vertical panes. */
+  panes: number;
+  /** Fraction of bays with no window. */
+  blank: number;
+  /** Fraction of panes lit from inside. */
+  lit: number;
+}
+
+const WINDOWS: Record<FacadeStyle, WindowSpec> = {
+  old_city: { width: 0.45, top: 0.25, bottom: 0.7, panes: 2, blank: 0.22, lit: 0.42 },
+  urban_village: { width: 0.42, top: 0.28, bottom: 0.74, panes: 2, blank: 0.3, lit: 0.46 },
+  apartment: { width: 0.66, top: 0.25, bottom: 0.75, panes: 3, blank: 0.1, lit: 0.34 },
+  factory: { width: 0.88, top: 0.3, bottom: 0.735, panes: 9, blank: 0.04, lit: 0.16 },
+};
+
+/** The wall colour of each style, in sRGB. */
+const WALL: Record<FacadeStyle, [number, number, number]> = {
+  old_city: [0.34, 0.25, 0.18],
+  urban_village: [0.38, 0.33, 0.26],
+  apartment: [0.27, 0.27, 0.31],
+  factory: [0.23, 0.18, 0.17],
+};
+
+/** The dark glass of an unlit window, in sRGB. */
+const GLASS: [number, number, number] = [0.04, 0.05, 0.08];
+/** The warm light of a lit window, in sRGB. */
+const LIT: [number, number, number] = [0.95, 0.72, 0.38];
+/**
+ * The albedo of a lit pane, a dimmed LIT: the pane's glow is carried by the
+ * emissive map, so the albedo only keeps the pane from reading as a hole.
+ */
+const LIT_ALBEDO: [number, number, number] = [0.32, 0.25, 0.15];
+
+/** A small deterministic hash, so the same style always looks the same. */
+function hash2(x: number, y: number): number {
+  let h = Math.imul(x + 1, 0x9e3779b1) ^ Math.imul(y + 1, 0x85ebca77);
+  h = Math.imul(h ^ (h >>> 15), 0x2545f491);
+  return ((h ^ (h >>> 13)) >>> 0) / 4294967296;
+}
+
+function rgb(color: [number, number, number], alpha = 1): string {
+  const r = Math.round(Math.min(1, color[0]) * 255);
+  const g = Math.round(Math.min(1, color[1]) * 255);
+  const b = Math.round(Math.min(1, color[2]) * 255);
+  return `rgba(${r},${g},${b},${alpha})`;
+}
+
+/**
+ * Draws one facade tile: the wall, the window bands and their panes.
+ *
+ * The tile is laid out with the floor band's ceiling at the top of the cell,
+ * so the texture's v axis runs down the facade.
+ *
+ * `emissive` switches to the emissive pass: a black background with only the
+ * lit panes painted, so the dusk walls stay silhouette-dark while the lit
+ * windows glow on their own.
+ */
+function drawTile(ctx: CanvasRenderingContext2D, style: FacadeStyle, emissive = false): void {
+  const spec = WINDOWS[style];
+  const wall = WALL[style];
+
+  ctx.fillStyle = emissive ? '#000000' : rgb(wall);
+  ctx.fillRect(0, 0, TILE_PX, TILE_PX);
+
+  if (emissive) {
+    for (let bay = 0; bay < BAYS_PER_TILE; bay++) {
+      for (let floor = 0; floor < FLOORS_PER_TILE; floor++) {
+        const roll = hash2(bay * 4 + floor, floor * 7 + bay);
+        if (roll < spec.blank) continue;
+        const w = BAY_PX * spec.width;
+        const h = FLOOR_PX * (spec.bottom - spec.top);
+        const wx = bay * BAY_PX + (BAY_PX - w) * 0.5;
+        const wy = floor * FLOOR_PX + FLOOR_PX * spec.top;
+        const paneW = w / spec.panes;
+        for (let p = 0; p < spec.panes; p++) {
+          if (hash2(bay * 31 + floor, p * 17 + 5) < spec.lit) {
+            ctx.fillStyle = rgb(LIT, 0.92);
+            ctx.fillRect(wx + p * paneW + 1, wy + 1, paneW - 2, h - 2);
+          }
+        }
+      }
+    }
+    return;
+  }
+
+  // A soft vertical grime gradient: the wall is darker at the ground.
+  const grime = ctx.createLinearGradient(0, 0, 0, TILE_PX);
+  grime.addColorStop(0, 'rgba(0,0,0,0.16)');
+  grime.addColorStop(0.5, 'rgba(0,0,0,0.0)');
+  grime.addColorStop(1, 'rgba(0,0,0,0.18)');
+  ctx.fillStyle = grime;
+  ctx.fillRect(0, 0, TILE_PX, TILE_PX);
+
+  for (let bay = 0; bay < BAYS_PER_TILE; bay++) {
+    for (let floor = 0; floor < FLOORS_PER_TILE; floor++) {
+      const roll = hash2(bay * 4 + floor, floor * 7 + bay);
+      const x = bay * BAY_PX;
+      const y = floor * FLOOR_PX;
+      if (roll < spec.blank) continue;
+
+      const w = BAY_PX * spec.width;
+      const h = FLOOR_PX * (spec.bottom - spec.top);
+      const wx = x + (BAY_PX - w) * 0.5;
+      const wy = y + FLOOR_PX * spec.top;
+
+      // The reveal: a darker frame around the opening.
+      ctx.fillStyle = 'rgba(0,0,0,0.35)';
+      ctx.fillRect(wx - 2, wy - 2, w + 4, h + 4);
+
+      ctx.fillStyle = rgb(GLASS);
+      ctx.fillRect(wx, wy, w, h);
+
+      // The panes, some of them lit.
+      const paneW = w / spec.panes;
+      for (let p = 0; p < spec.panes; p++) {
+        const lit = hash2(bay * 31 + floor, p * 17 + 5) < spec.lit;
+        if (lit) {
+          ctx.fillStyle = rgb(LIT_ALBEDO, 0.92);
+          ctx.fillRect(wx + p * paneW + 1, wy + 1, paneW - 2, h - 2);
+        }
+        // The mullion between the panes.
+        ctx.fillStyle = rgb(wall, 0.9);
+        ctx.fillRect(wx + p * paneW, wy, 1.5, h);
+      }
+      // The sill.
+      ctx.fillStyle = 'rgba(0,0,0,0.25)';
+      ctx.fillRect(wx - 1, wy + h, w + 2, 2);
+    }
+  }
+}
+
+/** The facade textures of a style: the albedo map and the lit-window emissive map. */
+export interface FacadeMaps {
+  map: THREE.Texture;
+  emissiveMap: THREE.Texture;
+}
+
+/** Builds a canvas-backed texture with the tile drawn on it. */
+function canvasTexture(style: FacadeStyle, emissive: boolean): THREE.Texture {
+  const canvas = document.createElement('canvas');
+  canvas.width = TILE_PX;
+  canvas.height = TILE_PX;
+  const ctx = canvas.getContext('2d');
+  if (ctx) drawTile(ctx, style, emissive);
+
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.wrapS = THREE.RepeatWrapping;
+  texture.wrapT = THREE.RepeatWrapping;
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.anisotropy = 4;
+  texture.needsUpdate = true;
+  return texture;
+}
+
+/** The facade textures of a style, ready to be used as map and emissiveMap. */
+export function facadeTexture(style: FacadeStyle): FacadeMaps {
+  return { map: canvasTexture(style, false), emissiveMap: canvasTexture(style, true) };
+}

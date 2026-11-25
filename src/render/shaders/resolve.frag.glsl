@@ -62,10 +62,6 @@ vec3 aces(vec3 x) {
   return clamp((x * (a * x + b)) / (x * (c * x + d) + e), 0.0, 1.0);
 }
 
-vec3 toSrgb(vec3 c) {
-  return mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, step(0.0031308, c));
-}
-
 void main() {
   vec4 ndc = vec4(vUv * 2.0 - 1.0, 1.0, 1.0);
   vec4 world = uInvViewProj * ndc;
@@ -92,10 +88,12 @@ void main() {
 
   vec4 cloud = texture(uCloud, vUv);
   if (uDebug > 0) {
-    fragColor = vec4(toSrgb(clamp(cloud.rgb, 0.0, 1.0)), 1.0);
+    fragColor = vec4(clamp(cloud.rgb, 0.0, 1.0), 1.0);
     return;
   }
   vec3 color = background * cloud.a + cloud.rgb;
   color *= uExposure;
-  fragColor = vec4(toSrgb(aces(color)), 1.0);
+  // The tonemap works on linear radiance; the sRGB encode happens in the
+  // blit, after the temporal resolve.
+  fragColor = vec4(aces(color), 1.0);
 }
