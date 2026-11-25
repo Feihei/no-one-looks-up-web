@@ -14,12 +14,13 @@
 8. **剪影在满分辨率合成**：场景通道清成透明黑，alpha 通道就是几何覆盖率（材质写 alpha=1，MSAA 解析后精确）；云在半分辨率 march，按**保守**深度裁剪（`sceneDepthConservative`）。改 resolve 合成或改云的裁剪方式前，先看 progress 文档的《剪影亮边，第三轮根治》——用二值深度或"把裁剪推出剪影"的膨胀都会在每个天际线上镶一条亮边。
 9. **细长物体不要用 GL 线**：`LineSegments` 在 WebGL 里恒定 1 设备像素、亚像素覆盖率只有一半，走动时会在像素行之间跳（实测亮度抖动 85.7%）。电线已换成朝向相机的条带（`props.ts`），且必须保留**屏幕空间最小宽度**（`WIRE_MIN_PIXELS`）——窄于约 1.2 px 会从 4x MSAA 的采样点之间漏过去，断成珠链。
 10. **环境图重烘要交回新纹理**：`PMREMGenerator.fromEquirectangular()` 每次返回**新的** render target，`scene.environment` 不会自动跟随。`sky.setCover()` 走 `onEnvironment` 回调交新纹理并 `dispose()` 旧的；漏了这步，重烘会静默无效（表现为"改了没反应"）。
+11. **墙面绕序必须与法向一致**：`MeshBuilder.quad` 按声明法向推导三角绕序（法向是唯一事实来源），所以只要法向朝外，面一定画得出来。反过来，**法向写错 = 整张面从外面被剔掉**（背面剔除按绕序走，不看法向）——症状是楼体没有侧墙、像一片薄片墙。改城市/树的网格后先跑 `src/render/city.test.ts` 与 `src/render/trees.test.ts` 的关系型断言。
 
 ## 怎么验证改动
 
 ```bash
 npx tsc --noEmit     # 类型
-npx vitest run       # src/core 62 个 + src/render/environment 14 个，共 76
+npx vitest run       # src/core 62 个 + src/render 19 个，共 81
 npm run dev          # http://localhost:5173
 ```
 

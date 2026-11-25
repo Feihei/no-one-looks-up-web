@@ -133,7 +133,9 @@ function pushBranch(
     const b = base + ((side + 1) % BRANCH_SIDES);
     const c = base + BRANCH_SIDES + side;
     const d = base + BRANCH_SIDES + ((side + 1) % BRANCH_SIDES);
-    indices.push(a, c, b, b, c, d);
+    // Wound counter-clockwise seen from outside the tube, so the trunk is
+    // drawn where its normals point and not culled away from the camera.
+    indices.push(a, b, c, b, d, c);
   }
 }
 

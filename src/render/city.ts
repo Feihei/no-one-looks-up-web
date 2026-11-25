@@ -69,7 +69,28 @@ class MeshBuilder {
       this.colors.push(this.tint[0], this.tint[1], this.tint[2]);
     }
     for (const [u, v] of uv) this.uvs.push(u, v);
-    this.indices.push(base, base + 1, base + 2, base, base + 2, base + 3);
+    // The triangles are wound counter-clockwise seen from the side the normal
+    // points at, so the front-face culling keeps the face exactly where its
+    // normal says it is. The winding is taken from the normal and not from the
+    // order the corners are written in: a wall wound the other way round is a
+    // wall that is culled from the outside and the block loses its volume.
+    if (this.facesAway(a, b, c, normal)) {
+      this.indices.push(base, base + 2, base + 1, base, base + 3, base + 2);
+    } else {
+      this.indices.push(base, base + 1, base + 2, base, base + 2, base + 3);
+    }
+  }
+
+  /** True when the triangle a-b-c is wound against the given normal. */
+  private facesAway(
+    a: THREE.Vector3,
+    b: THREE.Vector3,
+    c: THREE.Vector3,
+    normal: THREE.Vector3,
+  ): boolean {
+    const ab = b.clone().sub(a);
+    const ac = c.clone().sub(a);
+    return ab.cross(ac).dot(normal) < 0;
   }
 
   build(): THREE.BufferGeometry {
@@ -102,22 +123,24 @@ class MeshBuilder {
       [1, 1],
       [0, 1],
     ];
-    // The four sides, wound outward.
+    // The four sides, wound outward. Each face's normal points out of the box:
+    // the pair across the `along` axis faces ±along, the pair across the `out`
+    // axis faces ±out.
     this.quad(
       corner(-hx, -hz, 0), corner(hx, -hz, 0), corner(hx, -hz, sy), corner(-hx, -hz, sy),
-      along.clone().negate(), uv,
+      out.clone().negate(), uv,
     );
     this.quad(
       corner(hx, hz, 0), corner(-hx, hz, 0), corner(-hx, hz, sy), corner(hx, hz, sy),
-      along, uv,
-    );
-    this.quad(
-      corner(hx, -hz, 0), corner(hx, hz, 0), corner(hx, hz, sy), corner(hx, -hz, sy),
       out, uv,
     );
     this.quad(
+      corner(hx, -hz, 0), corner(hx, hz, 0), corner(hx, hz, sy), corner(hx, -hz, sy),
+      along, uv,
+    );
+    this.quad(
       corner(-hx, hz, 0), corner(-hx, -hz, 0), corner(-hx, -hz, sy), corner(-hx, hz, sy),
-      out.clone().negate(), uv,
+      along.clone().negate(), uv,
     );
     // The top, seen only from neighbouring taller buildings.
     this.quad(
@@ -129,6 +152,19 @@ class MeshBuilder {
 
 /** The roof surface of a volume, as a fraction of the vertex tint. */
 const ROOF_TINT: [number, number, number] = [0.165, 0.153, 0.141];
+
+/**
+ * The height of a volume, snapped to whole floors.
+ *
+ * The facade counts floors down from the roofline, so a half floor would cut
+ * the top row of windows. The walls and the roof have to agree on this
+ * number: a roof on the unsnapped height floats above its own block with a
+ * strip of sky under it.
+ */
+function snappedHeight(volume: Volume, dims: { bay: number; floor: number }): number {
+  const floors = Math.max(1, Math.round(volume.height / dims.floor));
+  return floors * dims.floor;
+}
 
 function pushVolume(
   builder: MeshBuilder,
@@ -148,10 +184,9 @@ function pushVolume(
   const corner = (a: number, o: number, y: number): THREE.Vector3 =>
     center.clone().addScaledVector(along, a).addScaledVector(out, o).setY(y);
 
-  // The height snaps to whole floors: the facade counts floors down from the
-  // roofline, so a half floor would cut the top row of windows.
-  const floors = Math.max(1, Math.round(volume.height / dims.floor));
-  const height = floors * dims.floor;
+  // The walls stand on the snapped height: the facade counts floors down
+  // from the roofline, so a half floor would cut the top row of windows.
+  const height = snappedHeight(volume, dims);
 
   builder.tint = volume.tint;
 
@@ -290,7 +325,7 @@ function pushVolume(
 }
 
 /** The roof caps of every volume, merged into one flat geometry. */
-function pushRoof(builder: MeshBuilder, volume: Volume): void {
+function pushRoof(builder: MeshBuilder, volume: Volume, dims: { bay: number; floor: number }): void {
   const halfWidth = volume.width * 0.5;
   const halfDepth = volume.depth * 0.5;
   const cos = Math.cos(volume.yaw);
@@ -300,6 +335,8 @@ function pushRoof(builder: MeshBuilder, volume: Volume): void {
   const center = new THREE.Vector3(volume.x, 0, volume.z);
   const corner = (a: number, o: number, y: number): THREE.Vector3 =>
     center.clone().addScaledVector(along, a).addScaledVector(out, o).setY(y);
+  // The roof sits on the wall top, not on the unsnapped height.
+  const height = snappedHeight(volume, dims);
 
   // The roof keeps the volume's tint, dropped toward the dark roof base: a
   // block's roofs vary with its walls instead of one flat colour.
@@ -309,10 +346,10 @@ function pushRoof(builder: MeshBuilder, volume: Volume): void {
     ROOF_TINT[2] * volume.tint[2],
   ];
   builder.quad(
-    corner(-halfWidth, halfDepth, volume.height),
-    corner(halfWidth, halfDepth, volume.height),
-    corner(halfWidth, -halfDepth, volume.height),
-    corner(-halfWidth, -halfDepth, volume.height),
+    corner(-halfWidth, halfDepth, height),
+    corner(halfWidth, halfDepth, height),
+    corner(halfWidth, -halfDepth, height),
+    corner(-halfWidth, -halfDepth, height),
     new THREE.Vector3(0, 1, 0),
     [
       [0, 0],
@@ -346,21 +383,27 @@ function styleOf(kind: string): FacadeStyle {
  */
 export { foliageLinearColor as foliageColor } from './trees';
 
-/** Builds the whole city into a scene. */
-export function buildCity(scene: THREE.Scene, plan: CityPlan): THREE.Group {
-  const group = new THREE.Group();
-  group.name = 'city';
+/** One merged facade buffer: the buildings of one style and wear variant. */
+export interface FacadeGeometry {
+  style: FacadeStyle;
+  variant: number;
+  geometry: THREE.BufferGeometry;
+}
 
-  // The ground: the streets are the negative space, so one plane under
-  // everything is the street surface.
-  const ground = new THREE.Mesh(
-    new THREE.PlaneGeometry(1400, 1400),
-    new THREE.MeshStandardMaterial({ color: 0x1d1a18, roughness: 1.0, metalness: 0.0 }),
-  );
-  ground.rotation.x = -Math.PI / 2;
-  ground.position.set(400, 0, 400);
-  group.add(ground);
+/** The city's geometry, apart from its materials. */
+export interface CityGeometry {
+  facades: FacadeGeometry[];
+  roofs: THREE.BufferGeometry;
+}
 
+/**
+ * Builds the city geometry, one merged buffer per style and wear variant plus
+ * the roof caps.
+ *
+ * The geometry is built apart from the materials because the facade textures
+ * need a canvas: the winding of every wall can be checked without one.
+ */
+export function buildCityGeometry(plan: CityPlan): CityGeometry {
   const volumes: Volume[] = [];
   for (const building of plan.buildings) {
     volumes.push({
@@ -392,6 +435,7 @@ export function buildCity(scene: THREE.Scene, plan: CityPlan): THREE.Group {
   // One mesh per style and wear variant: the facades of a group share one
   // texture pair, the tint varies per building through the vertex colours.
   const styles: FacadeStyle[] = ['old_city', 'apartment', 'factory', 'urban_village'];
+  const facades: FacadeGeometry[] = [];
   for (const style of styles) {
     const dims = facadeDims(style);
     for (let variant = 0; variant < WEAR_VARIANTS; variant++) {
@@ -403,31 +447,55 @@ export function buildCity(scene: THREE.Scene, plan: CityPlan): THREE.Group {
         count++;
       }
       if (count === 0) continue;
-      const material = new THREE.MeshStandardMaterial({
-        color: 0xffffff,
-        roughness: 0.94,
-        metalness: 0.0,
-        vertexColors: true,
-      });
-      // The facade texture is per style and wear; the material is shared by
-      // the mesh. The lit panes glow on their own through the emissive map,
-      // independent of how little sky light reaches the wall.
-      const maps = facadeMap(style, variant);
-      material.map = maps.map;
-      material.emissiveMap = maps.emissiveMap;
-      material.emissive = new THREE.Color(1, 1, 1);
-      material.emissiveIntensity = 1.6;
-      const mesh = new THREE.Mesh(builder.build(), material);
-      mesh.name = `facades_${style}_${variant}`;
-      group.add(mesh);
+      facades.push({ style, variant, geometry: builder.build() });
     }
   }
 
   // The roofs, one flat dark surface over every volume, tinted per building.
   const roofBuilder = new MeshBuilder();
-  for (const volume of volumes) pushRoof(roofBuilder, volume);
+  for (const volume of volumes) pushRoof(roofBuilder, volume, facadeDims(volume.style));
+  return { facades, roofs: roofBuilder.build() };
+}
+
+/** Builds the whole city into a scene. */
+export function buildCity(scene: THREE.Scene, plan: CityPlan): THREE.Group {
+  const group = new THREE.Group();
+  group.name = 'city';
+
+  // The ground: the streets are the negative space, so one plane under
+  // everything is the street surface.
+  const ground = new THREE.Mesh(
+    new THREE.PlaneGeometry(1400, 1400),
+    new THREE.MeshStandardMaterial({ color: 0x1d1a18, roughness: 1.0, metalness: 0.0 }),
+  );
+  ground.rotation.x = -Math.PI / 2;
+  ground.position.set(400, 0, 400);
+  group.add(ground);
+
+  const { facades, roofs: roofGeometry } = buildCityGeometry(plan);
+
+  for (const facade of facades) {
+    const material = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      roughness: 0.94,
+      metalness: 0.0,
+      vertexColors: true,
+    });
+    // The facade texture is per style and wear; the material is shared by
+    // the mesh. The lit panes glow on their own through the emissive map,
+    // independent of how little sky light reaches the wall.
+    const maps = facadeMap(facade.style, facade.variant);
+    material.map = maps.map;
+    material.emissiveMap = maps.emissiveMap;
+    material.emissive = new THREE.Color(1, 1, 1);
+    material.emissiveIntensity = 1.6;
+    const mesh = new THREE.Mesh(facade.geometry, material);
+    mesh.name = `facades_${facade.style}_${facade.variant}`;
+    group.add(mesh);
+  }
+
   const roofs = new THREE.Mesh(
-    roofBuilder.build(),
+    roofGeometry,
     new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.95, metalness: 0.0, vertexColors: true }),
   );
   roofs.name = 'roofs';
