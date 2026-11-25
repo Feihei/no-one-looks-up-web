@@ -106,7 +106,6 @@ export class Game {
       antialias: false,
       powerPreference: 'high-performance',
       alpha: false,
-      preserveDrawingBuffer: true,
     });
     this.renderer.setPixelRatio(
       Math.min(window.devicePixelRatio, quality.pixelRatio) * quality.resolutionScale,

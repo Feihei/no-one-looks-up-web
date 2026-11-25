@@ -52,7 +52,13 @@ void main() {
       vec2 prevUv = (previous.xy / previous.w) * 0.5 + 0.5;
       if (prevUv.x > 0.0 && prevUv.x < 1.0 && prevUv.y > 0.0 && prevUv.y < 1.0) {
         history = clamp(texture(uHistory, prevUv).rgb, lo, hi);
-        weight = uBlend;
+        // Fast pixels trust the history less. The clamp alone cannot tell a
+        // disocclusion from a fast-moving surface, so a walk would drag a
+        // ghost of the old frame across every wall it passes; the blend now
+        // dies with the square of the reprojection distance, and the sky —
+        // which barely moves per frame — keeps its full accumulation.
+        vec2 shift = prevUv - vUv;
+        weight = uBlend * exp(-dot(shift, shift) * 1200.0);
       }
     }
   }

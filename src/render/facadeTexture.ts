@@ -21,7 +21,10 @@ export const BAYS_PER_TILE = 4;
 /** Floors per texture tile. */
 export const FLOORS_PER_TILE = 4;
 
-const TILE_PX = 256;
+/** Texture wear variants per style: fresh, weathered, worn. */
+export const WEAR_VARIANTS = 3;
+
+const TILE_PX = 512;
 const BAY_PX = TILE_PX / BAYS_PER_TILE;
 const FLOOR_PX = TILE_PX / FLOORS_PER_TILE;
 
@@ -88,15 +91,25 @@ function rgb(color: [number, number, number], alpha = 1): string {
  * `emissive` switches to the emissive pass: a black background with only the
  * lit panes painted, so the dusk walls stay silhouette-dark while the lit
  * windows glow on their own.
+ *
+ * `wear` (0-1) weathers the tile: the wall darkens, the grime deepens and
+ * the lit fraction drops, so a block does not read as one sticker repeated.
  */
-function drawTile(ctx: CanvasRenderingContext2D, style: FacadeStyle, emissive = false): void {
+function drawTile(
+  ctx: CanvasRenderingContext2D,
+  style: FacadeStyle,
+  emissive = false,
+  wear = 0,
+): void {
   const spec = WINDOWS[style];
   const wall = WALL[style];
+  const dim = 1 - 0.12 * wear;
 
-  ctx.fillStyle = emissive ? '#000000' : rgb(wall);
+  ctx.fillStyle = emissive ? '#000000' : rgb([wall[0] * dim, wall[1] * dim, wall[2] * dim]);
   ctx.fillRect(0, 0, TILE_PX, TILE_PX);
 
   if (emissive) {
+    const lit = spec.lit * (1 - 0.35 * wear);
     for (let bay = 0; bay < BAYS_PER_TILE; bay++) {
       for (let floor = 0; floor < FLOORS_PER_TILE; floor++) {
         const roll = hash2(bay * 4 + floor, floor * 7 + bay);
@@ -107,7 +120,7 @@ function drawTile(ctx: CanvasRenderingContext2D, style: FacadeStyle, emissive = 
         const wy = floor * FLOOR_PX + FLOOR_PX * spec.top;
         const paneW = w / spec.panes;
         for (let p = 0; p < spec.panes; p++) {
-          if (hash2(bay * 31 + floor, p * 17 + 5) < spec.lit) {
+          if (hash2(bay * 31 + floor, p * 17 + 5) < lit) {
             ctx.fillStyle = rgb(LIT, 0.92);
             ctx.fillRect(wx + p * paneW + 1, wy + 1, paneW - 2, h - 2);
           }
@@ -117,11 +130,13 @@ function drawTile(ctx: CanvasRenderingContext2D, style: FacadeStyle, emissive = 
     return;
   }
 
-  // A soft vertical grime gradient: the wall is darker at the ground.
+  // A soft vertical grime gradient: the wall is darker at the ground. Worn
+  // tiles soak the gradient deeper.
+  const grimeAlpha = 1 + 0.8 * wear;
   const grime = ctx.createLinearGradient(0, 0, 0, TILE_PX);
-  grime.addColorStop(0, 'rgba(0,0,0,0.16)');
+  grime.addColorStop(0, `rgba(0,0,0,${(0.16 * grimeAlpha).toFixed(3)})`);
   grime.addColorStop(0.5, 'rgba(0,0,0,0.0)');
-  grime.addColorStop(1, 'rgba(0,0,0,0.18)');
+  grime.addColorStop(1, `rgba(0,0,0,${(0.18 * grimeAlpha).toFixed(3)})`);
   ctx.fillStyle = grime;
   ctx.fillRect(0, 0, TILE_PX, TILE_PX);
 
@@ -170,23 +185,26 @@ export interface FacadeMaps {
 }
 
 /** Builds a canvas-backed texture with the tile drawn on it. */
-function canvasTexture(style: FacadeStyle, emissive: boolean): THREE.Texture {
+function canvasTexture(style: FacadeStyle, emissive: boolean, wear: number): THREE.Texture {
   const canvas = document.createElement('canvas');
   canvas.width = TILE_PX;
   canvas.height = TILE_PX;
   const ctx = canvas.getContext('2d');
-  if (ctx) drawTile(ctx, style, emissive);
+  if (ctx) drawTile(ctx, style, emissive, wear);
 
   const texture = new THREE.CanvasTexture(canvas);
   texture.wrapS = THREE.RepeatWrapping;
   texture.wrapT = THREE.RepeatWrapping;
   texture.colorSpace = THREE.SRGBColorSpace;
-  texture.anisotropy = 4;
+  texture.anisotropy = 8;
   texture.needsUpdate = true;
   return texture;
 }
 
 /** The facade textures of a style, ready to be used as map and emissiveMap. */
-export function facadeTexture(style: FacadeStyle): FacadeMaps {
-  return { map: canvasTexture(style, false), emissiveMap: canvasTexture(style, true) };
+export function facadeTexture(style: FacadeStyle, wear = 0): FacadeMaps {
+  return {
+    map: canvasTexture(style, false, wear),
+    emissiveMap: canvasTexture(style, true, wear),
+  };
 }

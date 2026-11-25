@@ -14,8 +14,8 @@
 import * as THREE from 'three';
 
 import type { BandBuilding, BandContent } from '../core/band';
-import { BAYS_PER_TILE, FLOORS_PER_TILE, facadeTexture, type FacadeMaps } from './facadeTexture';
-import { type FacadeStyle, facadeDims } from '../core/facade';
+import { BAYS_PER_TILE, FLOORS_PER_TILE, WEAR_VARIANTS, facadeTexture, type FacadeMaps } from './facadeTexture';
+import { type FacadeStyle, facadeDims, facadeVariant } from '../core/facade';
 import { type PlacedBuilding } from '../core/placement';
 import { type SeasonParams } from '../core/season';
 
@@ -37,6 +37,10 @@ interface Volume {
   depth: number;
   height: number;
   yaw: number;
+  /** Which wear variant of the facade texture this volume wears. */
+  variant: number;
+  /** The per-building albedo tint, so one block is not one sticker repeated. */
+  tint: [number, number, number];
 }
 
 /** A geometry under construction. */
@@ -44,7 +48,10 @@ class MeshBuilder {
   readonly positions: number[] = [];
   readonly normals: number[] = [];
   readonly uvs: number[] = [];
+  readonly colors: number[] = [];
   readonly indices: number[] = [];
+  /** The tint the next quads are pushed with. */
+  tint: [number, number, number] = [1, 1, 1];
 
   /** Adds a quad as two triangles. */
   quad(
@@ -59,6 +66,7 @@ class MeshBuilder {
     for (const v of [a, b, c, d]) {
       this.positions.push(v.x, v.y, v.z);
       this.normals.push(normal.x, normal.y, normal.z);
+      this.colors.push(this.tint[0], this.tint[1], this.tint[2]);
     }
     for (const [u, v] of uv) this.uvs.push(u, v);
     this.indices.push(base, base + 1, base + 2, base, base + 2, base + 3);
@@ -69,14 +77,58 @@ class MeshBuilder {
     geometry.setAttribute('position', new THREE.Float32BufferAttribute(this.positions, 3));
     geometry.setAttribute('normal', new THREE.Float32BufferAttribute(this.normals, 3));
     geometry.setAttribute('uv', new THREE.Float32BufferAttribute(this.uvs, 2));
+    geometry.setAttribute('color', new THREE.Float32BufferAttribute(this.colors, 3));
     geometry.setIndex(this.indices);
     geometry.computeBoundingSphere();
     return geometry;
   }
+
+  /** Adds a box aligned to the volume's local axes: five faces, no bottom. */
+  box(
+    center: THREE.Vector3,
+    along: THREE.Vector3,
+    out: THREE.Vector3,
+    sx: number,
+    sy: number,
+    sz: number,
+  ): void {
+    const hx = sx * 0.5;
+    const hz = sz * 0.5;
+    const corner = (a: number, o: number, y: number): THREE.Vector3 =>
+      center.clone().addScaledVector(along, a).addScaledVector(out, o).setY(y);
+    const uv: [number, number][] = [
+      [0, 0],
+      [1, 0],
+      [1, 1],
+      [0, 1],
+    ];
+    // The four sides, wound outward.
+    this.quad(
+      corner(-hx, -hz, 0), corner(hx, -hz, 0), corner(hx, -hz, sy), corner(-hx, -hz, sy),
+      along.clone().negate(), uv,
+    );
+    this.quad(
+      corner(hx, hz, 0), corner(-hx, hz, 0), corner(-hx, hz, sy), corner(hx, hz, sy),
+      along, uv,
+    );
+    this.quad(
+      corner(hx, -hz, 0), corner(hx, hz, 0), corner(hx, hz, sy), corner(hx, -hz, sy),
+      out, uv,
+    );
+    this.quad(
+      corner(-hx, hz, 0), corner(-hx, -hz, 0), corner(-hx, -hz, sy), corner(-hx, hz, sy),
+      out.clone().negate(), uv,
+    );
+    // The top, seen only from neighbouring taller buildings.
+    this.quad(
+      corner(-hx, -hz, sy), corner(-hx, hz, sy), corner(hx, hz, sy), corner(hx, -hz, sy),
+      new THREE.Vector3(0, 1, 0), uv,
+    );
+  }
 }
 
-/** The roof surface of a volume: a flat cap with a slight lip. */
-const ROOF_COLOR = 0x2a2724;
+/** The roof surface of a volume, as a fraction of the vertex tint. */
+const ROOF_TINT: [number, number, number] = [0.165, 0.153, 0.141];
 
 function pushVolume(
   builder: MeshBuilder,
@@ -100,6 +152,8 @@ function pushVolume(
   // roofline, so a half floor would cut the top row of windows.
   const floors = Math.max(1, Math.round(volume.height / dims.floor));
   const height = floors * dims.floor;
+
+  builder.tint = volume.tint;
 
   const uScale = volume.width / (dims.bay * BAYS_PER_TILE);
   const vScale = height / (dims.floor * FLOORS_PER_TILE);
@@ -170,6 +224,69 @@ function pushVolume(
       [0, 0],
     ],
   );
+
+  // The parapet: a low lip above the roofline, sitting on the same planes as
+  // the walls. Its UVs stay inside the tile's plain-wall strip, so no window
+  // fragment stretches across it.
+  const parapetH = 0.55;
+  const wallUv: [number, number][] = [
+    [0.01, 0.05],
+    [0.04, 0.05],
+    [0.04, 0.01],
+    [0.01, 0.01],
+  ];
+  builder.quad(
+    corner(-halfWidth, halfDepth, height),
+    corner(halfWidth, halfDepth, height),
+    corner(halfWidth, halfDepth, height + parapetH),
+    corner(-halfWidth, halfDepth, height + parapetH),
+    out,
+    wallUv,
+  );
+  builder.quad(
+    corner(halfWidth, -halfDepth, height),
+    corner(-halfWidth, -halfDepth, height),
+    corner(-halfWidth, -halfDepth, height + parapetH),
+    corner(halfWidth, -halfDepth, height + parapetH),
+    out.clone().negate(),
+    wallUv,
+  );
+  builder.quad(
+    corner(halfWidth, -halfDepth, height),
+    corner(halfWidth, halfDepth, height),
+    corner(halfWidth, halfDepth, height + parapetH),
+    corner(halfWidth, -halfDepth, height + parapetH),
+    along,
+    wallUv,
+  );
+  builder.quad(
+    corner(-halfWidth, halfDepth, height),
+    corner(-halfWidth, -halfDepth, height),
+    corner(-halfWidth, -halfDepth, height + parapetH),
+    corner(-halfWidth, halfDepth, height + parapetH),
+    leftNormal,
+    wallUv,
+  );
+
+  // The rooftop clutter: a hashed AC unit or water tank on the bigger roofs,
+  // so the skyline does not end in one flat cap.
+  const area = volume.width * volume.depth;
+  if (area > 55 && hash(volume.x, volume.z) < 0.8) {
+    const boxes = hash(volume.z, volume.x) < 0.5 ? 1 : 2;
+    for (let b = 0; b < boxes; b++) {
+      const r1 = hash(volume.x + b * 17.3, volume.z - b * 31.7);
+      const r2 = hash(volume.x - b * 11.1, volume.z + b * 7.7);
+      const r3 = hash(volume.x + b * 5.9, volume.z + b * 13.3);
+      const sx = 1.2 + r1 * 1.6;
+      const sz = 1.2 + r2 * 1.6;
+      const sy = 0.8 + r3 * 1.4;
+      const ax = (r1 - 0.5) * volume.width * 0.5;
+      const az = (r2 - 0.5) * volume.depth * 0.5;
+      builder.tint = [0.55 * volume.tint[0], 0.52 * volume.tint[1], 0.5 * volume.tint[2]];
+      builder.box(corner(ax, az, height + sy * 0.5), along, out, sx, sy, sz);
+    }
+  }
+  builder.tint = [1, 1, 1];
 }
 
 /** The roof caps of every volume, merged into one flat geometry. */
@@ -184,6 +301,13 @@ function pushRoof(builder: MeshBuilder, volume: Volume): void {
   const corner = (a: number, o: number, y: number): THREE.Vector3 =>
     center.clone().addScaledVector(along, a).addScaledVector(out, o).setY(y);
 
+  // The roof keeps the volume's tint, dropped toward the dark roof base: a
+  // block's roofs vary with its walls instead of one flat colour.
+  builder.tint = [
+    ROOF_TINT[0] * volume.tint[0],
+    ROOF_TINT[1] * volume.tint[1],
+    ROOF_TINT[2] * volume.tint[2],
+  ];
   builder.quad(
     corner(-halfWidth, halfDepth, volume.height),
     corner(halfWidth, halfDepth, volume.height),
@@ -197,6 +321,7 @@ function pushRoof(builder: MeshBuilder, volume: Volume): void {
       [0, 1],
     ],
   );
+  builder.tint = [1, 1, 1];
 }
 
 /** The style a block's buildings wear. */
@@ -246,6 +371,8 @@ export function buildCity(scene: THREE.Scene, plan: CityPlan): THREE.Group {
       depth: building.depth,
       height: building.height,
       yaw: building.yaw,
+      variant: buildingVariant(building.x, building.z),
+      tint: buildingTint(building.x, building.z),
     });
   }
   for (const building of plan.band.buildings as BandBuilding[]) {
@@ -257,44 +384,51 @@ export function buildCity(scene: THREE.Scene, plan: CityPlan): THREE.Group {
       depth: building.depth,
       height: building.height,
       yaw: building.yaw,
+      variant: buildingVariant(building.x, building.z),
+      tint: buildingTint(building.x, building.z),
     });
   }
 
+  // One mesh per style and wear variant: the facades of a group share one
+  // texture pair, the tint varies per building through the vertex colours.
   const styles: FacadeStyle[] = ['old_city', 'apartment', 'factory', 'urban_village'];
   for (const style of styles) {
-    const builder = new MeshBuilder();
     const dims = facadeDims(style);
-    let count = 0;
-    for (const volume of volumes) {
-      if (volume.style !== style) continue;
-      pushVolume(builder, volume, dims);
-      count++;
+    for (let variant = 0; variant < WEAR_VARIANTS; variant++) {
+      const builder = new MeshBuilder();
+      let count = 0;
+      for (const volume of volumes) {
+        if (volume.style !== style || volume.variant !== variant) continue;
+        pushVolume(builder, volume, dims);
+        count++;
+      }
+      if (count === 0) continue;
+      const material = new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        roughness: 0.94,
+        metalness: 0.0,
+        vertexColors: true,
+      });
+      // The facade texture is per style and wear; the material is shared by
+      // the mesh. The lit panes glow on their own through the emissive map,
+      // independent of how little sky light reaches the wall.
+      const maps = facadeMap(style, variant);
+      material.map = maps.map;
+      material.emissiveMap = maps.emissiveMap;
+      material.emissive = new THREE.Color(1, 1, 1);
+      material.emissiveIntensity = 1.6;
+      const mesh = new THREE.Mesh(builder.build(), material);
+      mesh.name = `facades_${style}_${variant}`;
+      group.add(mesh);
     }
-    if (count === 0) continue;
-    const material = new THREE.MeshStandardMaterial({
-      color: 0xffffff,
-      roughness: 0.94,
-      metalness: 0.0,
-    });
-    // The facade texture is per style; the material is shared by the mesh.
-    // The lit panes glow on their own through the emissive map, independent
-    // of how little sky light reaches the wall.
-    const maps = facadeMap(style);
-    material.map = maps.map;
-    material.emissiveMap = maps.emissiveMap;
-    material.emissive = new THREE.Color(1, 1, 1);
-    material.emissiveIntensity = 1.6;
-    const mesh = new THREE.Mesh(builder.build(), material);
-    mesh.name = `facades_${style}`;
-    group.add(mesh);
   }
 
-  // The roofs, one flat dark surface over every volume.
+  // The roofs, one flat dark surface over every volume, tinted per building.
   const roofBuilder = new MeshBuilder();
   for (const volume of volumes) pushRoof(roofBuilder, volume);
   const roofs = new THREE.Mesh(
     roofBuilder.build(),
-    new THREE.MeshStandardMaterial({ color: ROOF_COLOR, roughness: 0.95, metalness: 0.0 }),
+    new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.95, metalness: 0.0, vertexColors: true }),
   );
   roofs.name = 'roofs';
   group.add(roofs);
@@ -303,13 +437,42 @@ export function buildCity(scene: THREE.Scene, plan: CityPlan): THREE.Group {
   return group;
 }
 
-/** The facade texture cache: one texture pair per style. */
-const TEXTURES = new Map<FacadeStyle, FacadeMaps>();
+/** The facade texture cache: one texture pair per style and wear variant. */
+const TEXTURES = new Map<string, FacadeMaps>();
 
-function facadeMap(style: FacadeStyle): FacadeMaps {
-  const cached = TEXTURES.get(style);
+function facadeMap(style: FacadeStyle, variant: number): FacadeMaps {
+  const key = `${style}:${variant}`;
+  const cached = TEXTURES.get(key);
   if (cached) return cached;
-  const texture = facadeTexture(style);
-  TEXTURES.set(style, texture);
-  return texture;
+  const wear = WEAR_VARIANTS > 1 ? variant / (WEAR_VARIANTS - 1) : 0;
+  const maps = facadeTexture(style, wear);
+  TEXTURES.set(key, maps);
+  return maps;
+}
+
+/** A small deterministic hash of a world position, for the per-building draws. */
+function hash(x: number, z: number): number {
+  let h = Math.imul(Math.round(x * 7.31) | 0, 0x9e3779b1) ^ Math.imul(Math.round(z * 7.31) | 0, 0x85ebca77);
+  h = Math.imul(h ^ (h >>> 15), 0x2545f491);
+  return ((h ^ (h >>> 13)) >>> 0) / 4294967296;
+}
+
+/** Which wear variant the building at a position wears. */
+function buildingVariant(x: number, z: number): number {
+  return facadeVariant(x, z) % WEAR_VARIANTS;
+}
+
+/**
+ * The per-building albedo tint.
+ *
+ * A brightness draw and a warm/cool draw, both hashed on the position: a
+ * block reads as separately painted walls instead of one sticker repeated,
+ * without needing a texture per building.
+ */
+function buildingTint(x: number, z: number): [number, number, number] {
+  const h1 = hash(x, z);
+  const h2 = hash(z + 0.5, x - 0.5);
+  const bright = 0.8 + 0.3 * h1;
+  const warm = (h2 - 0.5) * 0.14;
+  return [bright * (1 + warm), bright, bright * (1 - warm)];
 }

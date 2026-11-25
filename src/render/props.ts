@@ -116,10 +116,11 @@ export class StreetProps {
   }
 
   /**
-   * Collapses the lamp heads that are out of the glow range.
+   * Fades the lamp heads out over the edge of the glow range.
    *
    * The update is skipped while the camera stands still, so the walk does
-   * not pay for it every frame.
+   * not pay for it every frame. The head shrinks to nothing over the last
+   * 12 m instead of popping out of existence at the range boundary.
    */
   update(cameraPosition: THREE.Vector3): void {
     if (cameraPosition.distanceToSquared(this.lastCull) < 16) return;
@@ -130,9 +131,11 @@ export class StreetProps {
     const position = new THREE.Vector3();
     const scale = new THREE.Vector3();
     this.lampPositions.forEach((p, index) => {
-      const visible = p.distanceTo(cameraPosition) <= LAMP_GLOW_RANGE;
+      const dist = p.distanceTo(cameraPosition);
+      const fade = THREE.MathUtils.clamp((LAMP_GLOW_RANGE - dist) / 12, 0, 1);
+      const s = fade * fade * (3 - 2 * fade);
       position.copy(p);
-      scale.set(visible ? 1 : 0, visible ? 1 : 0, visible ? 1 : 0);
+      scale.set(s, s, s);
       matrix.compose(position, quaternion, scale);
       this.lampHeads.setMatrixAt(index, matrix);
     });
