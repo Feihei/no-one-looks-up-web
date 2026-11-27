@@ -27,6 +27,8 @@ export interface TouchOptions {
   onSpeed?: (steps: number) => void;
   /** The gyroscope button was pressed. */
   onGyro?: () => void;
+  /** The minimap button was pressed: the map shows or hides. */
+  onMinimap?: () => void;
 }
 
 /** How far the thumb may travel, in CSS pixels, before the stick is full. */
@@ -69,6 +71,7 @@ export class TouchControls {
     this.tools.className = 'touch-tools';
     this.tools.appendChild(this.makeButton('慢', () => options.onSpeed?.(-1)));
     this.tools.appendChild(this.makeButton('快', () => options.onSpeed?.(1)));
+    this.tools.appendChild(this.makeButton('地图', () => options.onMinimap?.()));
     this.tools.appendChild(this.makeButton('陀螺仪', () => options.onGyro?.()));
     document.body.appendChild(this.tools);
 

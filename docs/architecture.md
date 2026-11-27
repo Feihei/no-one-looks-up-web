@@ -31,6 +31,7 @@ src/game/    玩法壳：输入（键鼠/触屏/陀螺仪）、画质档、主�
 | `season.ts` | 四季参数：叶密度、叶色、剪影基色 | `seasonParams` |
 | `player.ts` | 行走运动学：速度档、转身、抬头带 clamp | `PlayerBody`、`EYE_HEIGHT` |
 | `explored.ts` / `save.ts` | 探索位图（50 m chunk）与 localStorage 存档（不跨端） | `ExploredBitmap`、`captureSave` |
+| `minimap.ts` | 小地图几何：按探索 chunk 切街道、玩家箭头、地图像素换算（Rust `plugins/minimap.rs` 的移植） | `exploredSegments`、`playerArrow`、`worldToMap` |
 | `constants.ts` | 世界尺度：50 m 格 × 16×16 = 0.8 km，街宽 6–10 m，与 Rust 同值 | — |
 
 ## 一帧的数据流
@@ -72,6 +73,17 @@ scene  ──► sceneRT (HalfFloat + 4x MSAA + 深度纹理，清成透明黑)
 - `city.ts` 把同 style×wear 的楼合并成一个 BufferGeometry；每栋楼的亮度/冷暖用顶点色染（hash 于位置）；女儿墙并入楼体，大屋顶的空调/水箱箱体并入 roofs 网格。
 - 树是骨架烘焙的 instanced 卡片（alphaTest 剪影）。切季节只换色调 uniform，叶几何按 3 ms/帧的预算分帧重烘，并按 (species, variant, density) 缓存——初建 27 ms 的同步卡顿已消除。
 - 街具（灯杆/灯臂/灯头）是 instanced mesh，灯头按距离 smoothstep 淡出。电线是**朝向相机的条带**（一个 draw call 覆盖全城），不是 `LineSegments`：GL 线恒定 1 px，走动会在像素行间跳；条带带屏幕空间最小宽度（1.6 px），否则会从 4x MSAA 采样点之间漏成珠链。
+
+## HUD 与小地图（`src/game/minimap.ts`）
+
+左上角的状态文字下面压着一张 240×240 的小地图，和 Rust 端的 `plugins/minimap.rs` 同一套规则：
+
+- **只画走过的街**：每条边按 25 m（半个 chunk）采样，探针中点落在**已探索 chunk** 里的那一段才画——所以地图是一条街一条街长出来的，走一半的街只显示走过的那一半。
+- **三级线宽/配色**：街道 1.5 px 灰、主干道 2.5 px 亮灰、巷道 0.75 px 暗灰（ADR-0008/0009 的层级）。
+- **玩家箭头**：三笔的箭头，随身体朝向（`body.yaw`，不是相机朝向）旋转。
+- **没有面板底**：线直接画在天上，和原版一样不挡住要看的天空。
+
+几何在 `src/core/minimap.ts`（纯 TS，可测），绘制在 `src/game/minimap.ts`（一块 2D canvas 叠在视图上）。`M` 切换显隐（默认显示，与原版一致），手机上多一个「地图」按钮。
 
 ## 画质档（`src/game/quality.ts`）
 

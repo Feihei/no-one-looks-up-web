@@ -18,6 +18,7 @@ import {
   DEV_SEASON_SPRING,
   DEV_SEASON_SUMMER,
   DEV_SEASON_WINTER,
+  MINIMAP_TOGGLE,
   MOVE_BACKWARD,
   MOVE_FORWARD,
   SPEED_DOWN,
@@ -37,6 +38,7 @@ import { StreetProps } from '../render/props';
 import { SkyRenderer } from '../render/sky';
 import { TreeField } from '../render/trees';
 import { detectQualityTier, qualitySettings, type QualitySettings, type QualityTier } from './quality';
+import { MinimapHud } from './minimap';
 import { TouchControls } from './touch';
 import { GyroLook } from './gyro';
 
@@ -88,6 +90,7 @@ export class Game {
   private readonly props: StreetProps;
   private readonly furniture: StreetFurniture;
   private readonly trees: TreeField;
+  private readonly minimap: MinimapHud;
 
   constructor(canvas: HTMLCanvasElement, hud: HTMLElement, options: GameOptions) {
     this.hud = hud;
@@ -142,6 +145,9 @@ export class Game {
 
     const { graph } = generateWorld(this.options.seed);
     this.collision = new CollisionIndex(graph);
+    // The minimap reads the same graph the city is built from, so the streets
+    // it draws are the streets the player walks.
+    this.minimap = new MinimapHud(graph);
     const buildings = planBuildings(graph, this.options.seed);
     const trees = planTrees(graph, this.options.seed);
     const band = planBand(this.options.seed);
@@ -186,6 +192,7 @@ export class Game {
       this.keys.add(e.code);
       if (e.code === SPEED_UP) this.body.adjustSpeed(1);
       if (e.code === SPEED_DOWN) this.body.adjustSpeed(-1);
+      if (e.code === MINIMAP_TOGGLE) this.minimap.toggle();
       if (
         e.code === DEV_SEASON_SPRING ||
         e.code === DEV_SEASON_SUMMER ||
@@ -216,6 +223,7 @@ export class Game {
         onLook: (deltaDegrees) => this.body.lookDegrees(deltaDegrees),
         onSpeed: (steps) => this.body.adjustSpeed(steps),
         onGyro: () => void this.toggleGyro(),
+        onMinimap: () => this.minimap.toggle(),
       });
       this.gyro = new GyroLook();
     }
@@ -261,6 +269,7 @@ export class Game {
     // device pixel: the drawing buffer's height, not the CSS one.
     const buffer = this.renderer.getDrawingBufferSize(new THREE.Vector2());
     this.props.setViewport(buffer.y, this.camera.fov);
+    this.minimap.resize();
   }
 
   /** The walker's state, for the HUD and the save. */
@@ -319,6 +328,8 @@ export class Game {
     this.body.position = { x: data.playerPos[0], z: data.playerPos[1] };
     this.body.yaw = data.playerYaw;
     this.explored.load(data.explored.map(([x, z]) => ({ x, z })));
+    // The loaded map replaces the walked one, so the streets are drawn again.
+    this.minimap.invalidate();
   }
 
   start(): void {
@@ -353,6 +364,13 @@ export class Game {
       this.camera.updateMatrixWorld();
 
       this.props.update(this.camera.position);
+      // The minimap draws the streets walked so far plus the player's arrow.
+      this.minimap.update(
+        this.body.position.x,
+        this.body.position.z,
+        this.body.yaw,
+        this.explored,
+      );
       // A season swap bakes its leaf geometry a few batches per frame; this
       // is a no-op unless a swap is in flight.
       this.trees.update();

@@ -35,10 +35,14 @@
         touch-action: none;
         cursor: crosshair;
       }
-      #hud {
+      #hud-stack {
         position: fixed;
         top: 0;
         left: 0;
+        pointer-events: none;
+      }
+      #hud {
+        position: relative;
         padding: 10px 12px;
         color: #d8d2c4;
         font-size: 12px;
@@ -46,6 +50,23 @@
         text-shadow: 0 1px 2px #000;
         pointer-events: none;
         white-space: pre;
+      }
+      /* The minimap: street lines straight on the sky, no panel of its own. */
+      #minimap {
+        display: block;
+        margin: 2px 0 0 12px;
+        width: 240px;
+        height: 240px;
+        pointer-events: none;
+      }
+      #minimap.hidden {
+        display: none;
+      }
+      @media (max-width: 520px) {
+        #minimap {
+          width: 42vw;
+          height: 42vw;
+        }
       }
       #hint {
         position: fixed;
@@ -215,7 +236,9 @@
   </head>
   <body>
     <canvas id="view"></canvas>
-    <div id="hud"></div>
+    <div id="hud-stack">
+      <div id="hud"></div>
+    </div>
     <div id="hint"></div>
     <div id="boot">loading…</div>
     <div id="menu" class="hidden">
@@ -234,7 +257,7 @@
         </div>
         <div class="note">
           <b>W / S</b> 前后走 · <b>A / D</b> 转身 · <b>鼠标</b> 抬头（22.55°–60°）<br />
-          <b>E / Q</b> 调速 · <b>1–4</b> 换季 · <b>Esc</b> 松开鼠标<br />
+          <b>E / Q</b> 调速 · <b>M</b> 小地图 · <b>1–4</b> 换季 · <b>Esc</b> 松开鼠标<br />
           <a href="?lab=1" style="color: #7d766d">天空实验室 →</a>
         </div>
       </div>

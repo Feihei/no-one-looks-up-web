@@ -129,7 +129,7 @@ function startGame(): void {
 
   hint.textContent = TouchControls.isTouchDevice()
     ? '左半屏拖动：上下走 · 左右转身 · 右半屏拖动：抬头'
-    : 'W / S 走 · A / D 转身 · 鼠标抬头 · E / Q 调速';
+    : 'W / S 走 · A / D 转身 · 鼠标抬头 · E / Q 调速 · M 小地图';
 
   const launch = (restore: SaveData | null): void => {
     boot.textContent = '生成世界…';
