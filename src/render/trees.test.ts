@@ -42,8 +42,8 @@ function stubCanvas(): void {
 
 /** One tree, close enough to have a trunk. */
 const TREES: PlacedTree[] = [
-  { x: 0, z: 0, height: 7, radius: 3, forest: false },
-  { x: 12, z: 6, height: 9, radius: 4, forest: true },
+  { x: 0, z: 0, height: 7, radius: 3, species: 0, variant: 0, forest: false },
+  { x: 12, z: 6, height: 9, radius: 4, species: 1, variant: 1, forest: true },
 ];
 
 /** The triangles of a geometry with the normal they are shaded with. */

@@ -91,19 +91,28 @@ export interface TreeProfile {
 /** The three species: aspen, street tree, broadleaf. */
 export const TREE_PROFILES: readonly TreeProfile[] = [
   {
-    trunkLength: 0.17,
+    // A poplar is a POLE with a crown on top: the bare trunk runs up to 38%
+    // of the height before the first fork, so the crown sits high above the
+    // street and closes over it. At 0.17 the crown started at 2.4 m and the
+    // tree read as a bush on a stick.
+    trunkLength: 0.42,
     trunkRadius: 0.045,
     radiusRatio: 0.56,
-    childLenRatio: 0.75,
+    // 0.86, up from 0.75: the per-level fan divides the height budget among
+    // the children, so a taller tree needs longer limbs per level.
+    childLenRatio: 0.86,
     leafMinLevel: 1,
     maxLevel: 5,
     children: [2, 3],
     trunkChildren: [2, 3],
     childSpan: [0.72, 0.85],
-    spreadDeg: [16, 44],
+    // Narrow spread: a poplar's limbs climb almost vertically. At 16-44
+    // degrees they splayed and the crown became a ball.
+    spreadDeg: [10, 26],
     whorlDeg: 360,
     jitterDeg: 30,
-    upBias: 0.62,
+    // 0.72, up from 0.62: the limbs bend up rather than out.
+    upBias: 0.72,
     leafClusters: 1,
     leafRadius: 0.055,
     leafRadiusRatio: 0.88,
@@ -115,7 +124,9 @@ export const TREE_PROFILES: readonly TreeProfile[] = [
     maxSegment: 0.05,
     limbCurveDeg: 22,
     limbLift: 0.2,
-    crownRounding: 0.6,
+    // 0.4, down from 0.6: the outward push rounds the crown, and a rounded
+    // crown is a ball. The narrow column is what makes a poplar a poplar.
+    crownRounding: 0.4,
     height: 14,
     width: 4.2,
   },
@@ -177,6 +188,39 @@ export const TREE_PROFILES: readonly TreeProfile[] = [
     height: 13,
     width: 8.4,
   },
+];
+
+/**
+ * How tall each species stands in the world, and how wide its crown is.
+ *
+ * The profile's `height` is a GROWTH BUDGET: the per-level fan divides it
+ * among the children, so the finished tree only reaches a fraction of it. A
+ * 14 m aspen budget bakes a 10-13 m tree. These numbers are the sizes the
+ * street actually shows, and they are what the placement hands the renderer.
+ *
+ * `crown` is the crown's WIDTH as a fraction of the tree's height: the bake
+ * keeps the tree's own proportions when the instance is scaled, so this is
+ * the footprint the tree covers (a poplar is a narrow column, a broadleaf a
+ * low wide ball).
+ */
+export interface TreeSize {
+  /** The height band of a street tree of this species (m). */
+  street: [number, number];
+  /** The height band of a forest tree of this species (m). */
+  forest: [number, number];
+  /** The crown's width as a fraction of the tree's height. */
+  crown: number;
+}
+
+/** The three species' world sizes, in the order of `TREE_PROFILES`. */
+export const TREE_SIZES: readonly TreeSize[] = [
+  // The aspen is the poplar: a bare pole with a narrow crown on top, four to
+  // five storeys tall. It is the tree that closes over the street.
+  { street: [12, 15.5], forest: [14, 17], crown: 0.3 },
+  // The street tree: a rounder crown, lower, over the sidewalk.
+  { street: [9.5, 12.5], forest: [12, 15], crown: 0.8 },
+  // The broadleaf: heavy limbs, a low wide crown.
+  { street: [8.5, 11.5], forest: [11, 14], crown: 0.7 },
 ];
 
 /** Extra clusters a branch carries along its run (0 when the run is off). */
@@ -339,6 +383,17 @@ interface Pending {
   level: number;
 }
 
+/**
+ * The most straight runs one limb may be cut into.
+ *
+ * A limb is split so that no straight run is longer than `maxSegment`: a
+ * long tube carries no foliage on its middle, or wraps the cards around it
+ * like a cylinder. The cap is only a backstop for the long limbs (a poplar's
+ * trunk is 42% of the tree and needs more runs than a short limb); raising
+ * it does not add segments to the short limbs, they already fit.
+ */
+const MAX_SEGMENTS = 12;
+
 /** Splits one pending limb into short segments along a shallow arc. */
 function buildChain(
   rng: Rng,
@@ -348,7 +403,7 @@ function buildChain(
   profile: TreeProfile,
 ): Branch[] {
   const maxSegment = Math.max(profile.maxSegment * profile.height, 0.3);
-  const count = Math.min(Math.max(Math.ceil(pending.length / maxSegment), 1), 8);
+  const count = Math.min(Math.max(Math.ceil(pending.length / maxSegment), 1), MAX_SEGMENTS);
   const step = pending.length / count;
   // One arc per limb, in a random plane: no two limbs curve alike. The TRUNK
   // is exempt: a leaning trunk moves the whole crown off its own axis.

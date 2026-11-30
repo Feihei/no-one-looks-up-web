@@ -122,6 +122,51 @@ describe('tree shape', () => {
     }
   });
 
+  it('keeps the poplar a column and the other two round', () => {
+    // The aspen is the poplar: a narrow column of foliage on a bare pole.
+    // The street tree and the broadleaf are round. The art depends on the
+    // DIFFERENCE, so that is what is asserted: the poplar is markedly
+    // narrower than both of the others, and the two round ones stay wide.
+    const aspects = [0, 1, 2].map((species) => {
+      const ratios: number[] = [];
+      for (let variant = 0; variant < 8; variant++) {
+        const tree = growTree(0x48454144, species, variant);
+        ratios.push(crownWidth(tree) / crownHeight(tree));
+      }
+      return ratios.reduce((a, b) => a + b, 0) / ratios.length;
+    });
+    expect(aspects[0]).toBeLessThan(0.45);
+    expect(aspects[0]).toBeLessThan(aspects[1] * 0.7);
+    expect(aspects[0]).toBeLessThan(aspects[2] * 0.7);
+    expect(aspects[1]).toBeGreaterThan(0.6);
+  });
+
+  it('grows the poplar tall enough to close over the street', () => {
+    // The poplar is the tree that cuts the sky when the player looks up:
+    // it stands over the street furniture, and it stands taller than the
+    // other two species by a clear margin.
+    const heights = [0, 1, 2].map((species) => {
+      const list: number[] = [];
+      for (let variant = 0; variant < 8; variant++) {
+        list.push(crownHeight(growTree(0x48454144, species, variant)));
+      }
+      return list;
+    });
+    const mean = heights.map((list) => list.reduce((a, b) => a + b, 0) / list.length);
+    expect(Math.min(...heights[0])).toBeGreaterThan(10);
+    expect(mean[0]).toBeGreaterThan(mean[1] * 1.3);
+    expect(mean[0]).toBeGreaterThan(mean[2] * 1.3);
+
+    // The crown starts above the wires and the lamp brackets, so the tree
+    // is a pole with a crown on top and not a shrub down to the pavement.
+    for (let variant = 0; variant < 4; variant++) {
+      const tree = growTree(0x48454144, 0, variant);
+      let lowest = Infinity;
+      for (const f of tree.foliage) lowest = Math.min(lowest, f.center[1] - f.radius);
+      expect(lowest).toBeGreaterThan(5);
+    }
+  });
+
   it('tapers branches and shortens the levels', () => {
     for (let species = 0; species < SPECIES; species++) {
       const profile = TREE_PROFILES[species];

@@ -17,6 +17,7 @@
 import { convexHull, distPointToSegment, pointInPolygon } from './geometry';
 import { BlockType, type LayoutBlock, type LayoutGraph, type Vec2Like } from './layoutGraph';
 import { mixSeed, Rng } from './rng';
+import { TREE_SIZES } from './treeShape';
 
 /** Per-style building dimensions (meters). */
 export interface BuildingParams {
@@ -110,10 +111,14 @@ export interface PlacedBuilding {
 export interface PlacedTree {
   x: number;
   z: number;
-  /** Trunk height, meters. */
+  /** The tree's height, meters. */
   height: number;
-  /** Canopy radius, meters. */
+  /** The crown's radius, meters: the tree's footprint. */
   radius: number;
+  /** Which species the tree is drawn as (an index into `TREE_PROFILES`). */
+  species: number;
+  /** Which shape variant of that species (an index into the bakes). */
+  variant: number;
   /** Forest trees are bigger and denser than street trees. */
   forest: boolean;
 }
@@ -481,8 +486,42 @@ function placeBlockBuildings(
   return placed;
 }
 
+/** How many shape variants each species has. */
+export const TREE_VARIANTS = 4;
+
+/**
+ * Which species a tree is drawn as.
+ *
+ * The street is mostly street trees, with a few aspens (poplars) and
+ * broadleaves mixed in so a street does not read as one species repeated;
+ * the forest blocks take all three.
+ *
+ * The species decides the tree's SIZE as well as its shape, so the choice
+ * has to happen where the tree is placed, not where it is drawn.
+ */
+export function treeSpecies(x: number, z: number, forest: boolean, index: number): number {
+  const hash =
+    (Math.imul(Math.round(x * 73856093) ^ Math.round(z * 19349663) ^ index, 0x9e3779b9) >>> 0);
+  const pick = hash % 100;
+  if (forest) return pick % 3;
+  if (pick < 15) return 0;
+  if (pick < 35) return 2;
+  return 1;
+}
+
+/** The shape variant of the species a tree is drawn as. */
+export function treeVariant(x: number, z: number, index: number): number {
+  const hash =
+    (Math.imul(Math.round(z * 83492791) ^ Math.round(x * 29838417) ^ index, 0x85ebca6b) >>> 0);
+  return hash % TREE_VARIANTS;
+}
+
 /** Places the street trees of one block in the strip between curb and facade. */
-function placeBlockStreetTrees(block: LayoutBlock, rng: Rng): PlacedTree[] {
+function placeBlockStreetTrees(
+  block: LayoutBlock,
+  rng: Rng,
+  firstIndex: number,
+): PlacedTree[] {
   const params = buildingParams(block.kind);
   if (!params || params.streetTreeProbability <= 0) return [];
   const n = block.perimeter.length;
@@ -508,11 +547,28 @@ function placeBlockStreetTrees(block: LayoutBlock, rng: Rng): PlacedTree[] {
     const step = 7;
     for (let t = step * 0.5; t < edgeLen; t += step) {
       if (!rng.bool(params.streetTreeProbability)) continue;
+      const x = a.x + ux * t + nx * across;
+      const z = a.y + uz * t + nz * across;
+      const index = firstIndex + trees.length;
+      const species = treeSpecies(x, z, false, index);
+      const size = TREE_SIZES[species];
+      // Street trees read as saplings below one storey of the facades they
+      // stand against. Real street trees clear two to four storeys, and the
+      // tall poplars cut the sky over the street when looked up at (the view
+      // band tops out at 60 degrees). One in five draws a grand old tree.
+      // The crown's width follows the species' own proportions, so the
+      // instance keeps the shape of the baked skeleton instead of being
+      // stretched out of shape.
+      const grand = rng.bool(0.2);
+      const base = rng.range(size.street[0], size.street[1]);
+      const height = grand ? base * 1.2 : base;
       trees.push({
-        x: a.x + ux * t + nx * across,
-        z: a.y + uz * t + nz * across,
-        height: rng.range(4.5, 6.5),
-        radius: rng.range(1.8, 2.6),
+        x,
+        z,
+        height,
+        radius: ((height * size.crown) / 2) * rng.range(0.92, 1.08),
+        species,
+        variant: treeVariant(x, z, index),
         forest: false,
       });
     }
@@ -524,7 +580,11 @@ function placeBlockStreetTrees(block: LayoutBlock, rng: Rng): PlacedTree[] {
 const FOREST_TREE_SPACING = 8;
 
 /** Scatters the forest of a forest block on a jittered 8 m lattice. */
-function placeForestTrees(block: LayoutBlock, rng: Rng): PlacedTree[] {
+function placeForestTrees(
+  block: LayoutBlock,
+  rng: Rng,
+  firstIndex: number,
+): PlacedTree[] {
   const trees: PlacedTree[] = [];
   let minX = Infinity;
   let maxX = -Infinity;
@@ -543,11 +603,20 @@ function placeForestTrees(block: LayoutBlock, rng: Rng): PlacedTree[] {
       const jx = x + rng.range(-2, 2);
       const jz = z + rng.range(-2, 2);
       if (!pointInPolygon({ x: jx, y: jz }, block.polygon)) continue;
+      // Forest trunks reach into the canopy layer: at 8 m spacing the crowns
+      // of the taller species meet their neighbours, so the forest reads as
+      // one overhead canopy.
+      const index = firstIndex + trees.length;
+      const species = treeSpecies(jx, jz, true, index);
+      const size = TREE_SIZES[species];
+      const height = rng.range(size.forest[0], size.forest[1]);
       trees.push({
         x: jx,
         z: jz,
-        height: rng.range(6, 10),
-        radius: rng.range(2.4, 3.6),
+        height,
+        radius: ((height * size.crown) / 2) * rng.range(0.92, 1.08),
+        species,
+        variant: treeVariant(jx, jz, index),
         forest: true,
       });
     }
@@ -573,10 +642,14 @@ export function planTrees(graph: LayoutGraph, seed: number): PlacedTree[] {
   for (const block of graph.blocks) {
     if (block.isOuter) continue;
     const rng = new Rng(mixSeed(seed ^ 0x5eed, block.id * 2654435761));
+    // The index is the tree's place in the world list, and the species hash
+    // is salted with it: two trees of the same species never draw the same
+    // shape.
+    const firstIndex = trees.length;
     if (block.kind === BlockType.Forest) {
-      trees.push(...placeForestTrees(block, rng));
+      trees.push(...placeForestTrees(block, rng, firstIndex));
     } else {
-      trees.push(...placeBlockStreetTrees(block, rng));
+      trees.push(...placeBlockStreetTrees(block, rng, firstIndex));
     }
   }
   return trees;

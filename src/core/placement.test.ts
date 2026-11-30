@@ -133,6 +133,42 @@ describe('placement', () => {
     }
   });
 
+  it('sizes every tree by the species it is drawn as', () => {
+    // The species decides the size, so the street reads as a row of trees
+    // of different heights instead of one species repeated: the poplar
+    // stands over the street, the street tree and the broadleaf are lower.
+    for (const seed of SEEDS) {
+      const { graph } = generateWorld(seed);
+      const trees = planTrees(graph, seed);
+      const mean = [0, 1, 2].map((species) => {
+        const list = trees.filter((tree) => tree.species === species);
+        expect(list.length).toBeGreaterThan(0);
+        return list.reduce((sum, tree) => sum + tree.height, 0) / list.length;
+      });
+      expect(mean[0]).toBeGreaterThan(mean[1]);
+      expect(mean[1]).toBeGreaterThan(mean[2]);
+      // The poplar is the tree that closes over the street: four to five
+      // storeys on average.
+      expect(mean[0]).toBeGreaterThan(11);
+    }
+  });
+
+  it('gives the poplar a narrow crown and the broadleaf a wide one', () => {
+    // The crown's width follows the species' own proportions, so the
+    // silhouette that reaches the sky is a column and not a ball.
+    const { graph } = generateWorld(7);
+    const trees = planTrees(graph, 7);
+    const ratio = (species: number): number => {
+      const list = trees.filter((tree) => tree.species === species);
+      return (
+        list.reduce((sum, tree) => sum + (tree.radius * 2) / tree.height, 0) / list.length
+      );
+    };
+    expect(ratio(0)).toBeLessThan(ratio(1));
+    expect(ratio(0)).toBeLessThan(ratio(2));
+    expect(ratio(2)).toBeGreaterThan(0.5);
+  });
+
   it('keeps buildings out of the streets and inside their block', () => {
     for (const seed of SEEDS) {
       const { grid, graph } = generateWorld(seed);

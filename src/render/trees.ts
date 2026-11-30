@@ -31,9 +31,6 @@ import {
 import { type Branch, type TreeSkeleton, crownHeight, crownWidth, growTree } from '../core/treeShape';
 import { leafAtlas } from './leafTexture';
 
-/** How many shape variants each species has. */
-const VARIANTS = 4;
-
 /** The sides of one branch tube. */
 const BRANCH_SIDES = 5;
 
@@ -54,30 +51,6 @@ export interface TreeOptions {
 
 /** How wide a card is, relative to the cluster's own radius. */
 const CARD_SCALE = 1.0;
-
-/**
- * The species a tree is drawn as.
- *
- * The street trees are mostly street trees, with a few aspens and broadleaves
- * mixed in so a street does not read as one species repeated; the forest
- * blocks take all three.
- */
-function speciesOf(tree: PlacedTree, index: number): number {
-  const hash =
-    (Math.imul(Math.round(tree.x * 73856093) ^ Math.round(tree.z * 19349663) ^ index, 0x9e3779b9) >>> 0);
-  const pick = hash % 100;
-  if (tree.forest) return pick % 3;
-  if (pick < 15) return 0;
-  if (pick < 35) return 2;
-  return 1;
-}
-
-/** The variant of the species a tree is drawn as. */
-function variantOf(tree: PlacedTree, index: number): number {
-  const hash =
-    (Math.imul(Math.round(tree.z * 83492791) ^ Math.round(tree.x * 29838417) ^ index, 0x85ebca6b) >>> 0);
-  return hash % VARIANTS;
-}
 
 /** The foliage colour of a season, as a linear multiplier over the silhouette. */
 export function foliageLinearColor(season: SeasonParams): THREE.Color {
@@ -374,9 +347,9 @@ export class TreeField {
 
     // Group the trees by their baked variant, so each group is one draw call.
     const groups = new Map<string, { species: number; variant: number; trees: PlacedTree[] }>();
-    trees.forEach((tree, index) => {
-      const species = speciesOf(tree, index);
-      const variant = variantOf(tree, index);
+    trees.forEach((tree) => {
+      const species = tree.species;
+      const variant = tree.variant;
       const key = `${species}:${variant}`;
       const entry = groups.get(key);
       if (entry) entry.trees.push(tree);
@@ -518,8 +491,10 @@ export class TreeField {
   /**
    * Writes one batch's instance matrices.
    *
-   * The instance is scaled to the tree's own size: the bake is one shape,
-   * the placement decides how big this one is.
+   * ONE uniform scale, set by the tree's height: the crown keeps the
+   * proportions of the bake, so a poplar stays a narrow column and a
+   * broadleaf a low wide ball. Scaling the height and the width separately
+   * turned every species into the same squat brush.
    */
   private writeBatch(batch: TreeBatch): void {
     const matrix = new THREE.Matrix4();
@@ -528,10 +503,9 @@ export class TreeField {
     const scale = new THREE.Vector3();
 
     batch.trees.forEach((tree, index) => {
-      const up = tree.height / batch.baked.height;
-      const across = (tree.radius * 2) / batch.baked.width;
+      const size = tree.height / batch.baked.height;
       position.set(tree.x, 0, tree.z);
-      scale.set(across, up, across);
+      scale.set(size, size, size);
       matrix.compose(position, quaternion, scale);
       batch.wood.setMatrixAt(index, matrix);
       batch.leaves.setMatrixAt(index, matrix);
