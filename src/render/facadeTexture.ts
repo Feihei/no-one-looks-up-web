@@ -14,7 +14,7 @@
 
 import * as THREE from 'three';
 
-import { type FacadeStyle } from '../core/facade';
+import { type FacadeStyle, WALL_TINT } from '../core/facade';
 
 /** Bays per texture tile. */
 export const BAYS_PER_TILE = 4;
@@ -51,12 +51,7 @@ const WINDOWS: Record<FacadeStyle, WindowSpec> = {
 };
 
 /** The wall colour of each style, in sRGB. */
-const WALL: Record<FacadeStyle, [number, number, number]> = {
-  old_city: [0.34, 0.25, 0.18],
-  urban_village: [0.38, 0.33, 0.26],
-  apartment: [0.27, 0.27, 0.31],
-  factory: [0.23, 0.18, 0.17],
-};
+const WALL = WALL_TINT;
 
 /** The dark glass of an unlit window, in sRGB. */
 const GLASS: [number, number, number] = [0.04, 0.05, 0.08];

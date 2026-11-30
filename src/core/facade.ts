@@ -31,6 +31,20 @@ const STYLE_OF_BLOCK: Partial<Record<BlockType, FacadeStyle>> = {
   [BlockType.UrbanVillage]: 'urban_village',
 };
 
+/**
+ * The wall colour of each style, in sRGB.
+ *
+ * It lives here, not in the texture module, because the roof tints are
+ * measured against it: a roof as bright as its wall would merge the two and
+ * the building would lose its top (`src/core/roof.ts`).
+ */
+export const WALL_TINT: Record<FacadeStyle, [number, number, number]> = {
+  old_city: [0.34, 0.25, 0.18],
+  urban_village: [0.38, 0.33, 0.26],
+  apartment: [0.27, 0.27, 0.31],
+  factory: [0.23, 0.18, 0.17],
+};
+
 const DIMS: Record<FacadeStyle, FacadeDims> = {
   // 2.0 m bays: a 0.9 m casement with a 1.1 m pier, the rhythm of a shophouse
   // row. 4-6 m modules snap to 4.0 or 6.0 m (2 or 3 bays).

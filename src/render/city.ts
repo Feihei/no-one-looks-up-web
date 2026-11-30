@@ -17,7 +17,17 @@ import type { BandBuilding, BandContent } from '../core/band';
 import { BAYS_PER_TILE, FLOORS_PER_TILE, WEAR_VARIANTS, facadeTexture, type FacadeMaps } from './facadeTexture';
 import { type FacadeStyle, facadeDims, facadeVariant } from '../core/facade';
 import { type PlacedBuilding } from '../core/placement';
+import {
+  GABLE_EAVE,
+  PARAPET_WALL,
+  roofProfile,
+  roofRise,
+  roofTeeth,
+  roofTint,
+  type RoofProfile,
+} from '../core/roof';
 import { type SeasonParams } from '../core/season';
+import { buildBuildingPropsGeometry } from './buildingProps';
 
 /** The world the city is built from. */
 export interface CityPlan {
@@ -39,6 +49,8 @@ interface Volume {
   yaw: number;
   /** Which wear variant of the facade texture this volume wears. */
   variant: number;
+  /** Which facade variant this volume carries: the roof's rise follows it. */
+  roofVariant: number;
   /** The per-building albedo tint, so one block is not one sticker repeated. */
   tint: [number, number, number];
 }
@@ -81,6 +93,22 @@ class MeshBuilder {
     }
   }
 
+  /** Adds one triangle, wound from its own normal. */
+  tri(a: THREE.Vector3, b: THREE.Vector3, c: THREE.Vector3, normal: THREE.Vector3): void {
+    const base = this.positions.length / 3;
+    for (const v of [a, b, c]) {
+      this.positions.push(v.x, v.y, v.z);
+      this.normals.push(normal.x, normal.y, normal.z);
+      this.colors.push(this.tint[0], this.tint[1], this.tint[2]);
+    }
+    this.uvs.push(0, 0, 1, 0, 1, 1);
+    if (this.facesAway(a, b, c, normal)) {
+      this.indices.push(base, base + 2, base + 1);
+    } else {
+      this.indices.push(base, base + 1, base + 2);
+    }
+  }
+
   /** True when the triangle a-b-c is wound against the given normal. */
   private facesAway(
     a: THREE.Vector3,
@@ -112,6 +140,7 @@ class MeshBuilder {
     sx: number,
     sy: number,
     sz: number,
+    yBase = 0,
   ): void {
     const hx = sx * 0.5;
     const hz = sz * 0.5;
@@ -127,44 +156,41 @@ class MeshBuilder {
     // the pair across the `along` axis faces ±along, the pair across the `out`
     // axis faces ±out.
     this.quad(
-      corner(-hx, -hz, 0), corner(hx, -hz, 0), corner(hx, -hz, sy), corner(-hx, -hz, sy),
+      corner(-hx, -hz, yBase), corner(hx, -hz, yBase),
+      corner(hx, -hz, yBase + sy), corner(-hx, -hz, yBase + sy),
       out.clone().negate(), uv,
     );
     this.quad(
-      corner(hx, hz, 0), corner(-hx, hz, 0), corner(-hx, hz, sy), corner(hx, hz, sy),
+      corner(hx, hz, yBase), corner(-hx, hz, yBase),
+      corner(-hx, hz, yBase + sy), corner(hx, hz, yBase + sy),
       out, uv,
     );
     this.quad(
-      corner(hx, -hz, 0), corner(hx, hz, 0), corner(hx, hz, sy), corner(hx, -hz, sy),
+      corner(hx, -hz, yBase), corner(hx, hz, yBase),
+      corner(hx, hz, yBase + sy), corner(hx, -hz, yBase + sy),
       along, uv,
     );
     this.quad(
-      corner(-hx, hz, 0), corner(-hx, -hz, 0), corner(-hx, -hz, sy), corner(-hx, hz, sy),
+      corner(-hx, hz, yBase), corner(-hx, -hz, yBase),
+      corner(-hx, -hz, yBase + sy), corner(-hx, hz, yBase + sy),
       along.clone().negate(), uv,
     );
     // The top, seen only from neighbouring taller buildings.
     this.quad(
-      corner(-hx, -hz, sy), corner(-hx, hz, sy), corner(hx, hz, sy), corner(hx, -hz, sy),
+      corner(-hx, -hz, yBase + sy), corner(-hx, hz, yBase + sy),
+      corner(hx, hz, yBase + sy), corner(hx, -hz, yBase + sy),
       new THREE.Vector3(0, 1, 0), uv,
     );
   }
 }
 
-/** The roof surface of a volume, as a fraction of the vertex tint. */
-const ROOF_TINT: [number, number, number] = [0.165, 0.153, 0.141];
-
-/**
- * The height of a volume, snapped to whole floors.
- *
- * The facade counts floors down from the roofline, so a half floor would cut
- * the top row of windows. The walls and the roof have to agree on this
- * number: a roof on the unsnapped height floats above its own block with a
- * strip of sky under it.
- */
-function snappedHeight(volume: Volume, dims: { bay: number; floor: number }): number {
-  const floors = Math.max(1, Math.round(volume.height / dims.floor));
-  return floors * dims.floor;
-}
+/** The roof surface's UVs: the roof material has no map, so they only exist. */
+const ROOF_UV: [number, number][] = [
+  [0, 0],
+  [1, 0],
+  [1, 1],
+  [0, 1],
+];
 
 function pushVolume(
   builder: MeshBuilder,
@@ -260,104 +286,274 @@ function pushVolume(
     ],
   );
 
-  // The parapet: a low lip above the roofline, sitting on the same planes as
-  // the walls. Its UVs stay inside the tile's plain-wall strip, so no window
-  // fragment stretches across it.
-  const parapetH = 0.55;
-  const wallUv: [number, number][] = [
-    [0.01, 0.05],
-    [0.04, 0.05],
-    [0.04, 0.01],
-    [0.01, 0.01],
-  ];
-  builder.quad(
-    corner(-halfWidth, halfDepth, height),
-    corner(halfWidth, halfDepth, height),
-    corner(halfWidth, halfDepth, height + parapetH),
-    corner(-halfWidth, halfDepth, height + parapetH),
-    out,
-    wallUv,
-  );
-  builder.quad(
-    corner(halfWidth, -halfDepth, height),
-    corner(-halfWidth, -halfDepth, height),
-    corner(-halfWidth, -halfDepth, height + parapetH),
-    corner(halfWidth, -halfDepth, height + parapetH),
-    out.clone().negate(),
-    wallUv,
-  );
-  builder.quad(
-    corner(halfWidth, -halfDepth, height),
-    corner(halfWidth, halfDepth, height),
-    corner(halfWidth, halfDepth, height + parapetH),
-    corner(halfWidth, -halfDepth, height + parapetH),
-    along,
-    wallUv,
-  );
-  builder.quad(
-    corner(-halfWidth, halfDepth, height),
-    corner(-halfWidth, -halfDepth, height),
-    corner(-halfWidth, -halfDepth, height + parapetH),
-    corner(-halfWidth, halfDepth, height + parapetH),
-    leftNormal,
-    wallUv,
-  );
-
-  // The rooftop clutter: a hashed AC unit or water tank on the bigger roofs,
-  // so the skyline does not end in one flat cap.
-  const area = volume.width * volume.depth;
-  if (area > 55 && hash(volume.x, volume.z) < 0.8) {
-    const boxes = hash(volume.z, volume.x) < 0.5 ? 1 : 2;
-    for (let b = 0; b < boxes; b++) {
-      const r1 = hash(volume.x + b * 17.3, volume.z - b * 31.7);
-      const r2 = hash(volume.x - b * 11.1, volume.z + b * 7.7);
-      const r3 = hash(volume.x + b * 5.9, volume.z + b * 13.3);
-      const sx = 1.2 + r1 * 1.6;
-      const sz = 1.2 + r2 * 1.6;
-      const sy = 0.8 + r3 * 1.4;
-      const ax = (r1 - 0.5) * volume.width * 0.5;
-      const az = (r2 - 0.5) * volume.depth * 0.5;
-      builder.tint = [0.55 * volume.tint[0], 0.52 * volume.tint[1], 0.5 * volume.tint[2]];
-      builder.box(corner(ax, az, height + sy * 0.5), along, out, sx, sy, sz);
-    }
-  }
   builder.tint = [1, 1, 1];
 }
 
-/** The roof caps of every volume, merged into one flat geometry. */
-function pushRoof(builder: MeshBuilder, volume: Volume, dims: { bay: number; floor: number }): void {
-  const halfWidth = volume.width * 0.5;
-  const halfDepth = volume.depth * 0.5;
+/**
+ * The height of a volume, snapped to whole floors.
+ *
+ * The facade counts floors down from the roofline, so a half floor would cut
+ * the top row of windows. The walls and the roof have to agree on this
+ * number: a roof on the unsnapped height floats above its own block with a
+ * strip of sky under it.
+ */
+function snappedHeight(volume: Volume, dims: { bay: number; floor: number }): number {
+  const floors = Math.max(1, Math.round(volume.height / dims.floor));
+  return floors * dims.floor;
+}
+
+/** The local frame of a volume: the facade's along and out axes. */
+interface Frame {
+  /** Along the facade. */
+  along: THREE.Vector3;
+  /** Away from the facade. */
+  out: THREE.Vector3;
+  /** A corner in the volume's own coordinates. */
+  corner(a: number, o: number, y: number): THREE.Vector3;
+}
+
+/** The local frame of a volume. */
+function frameOf(volume: Volume): Frame {
   const cos = Math.cos(volume.yaw);
   const sin = Math.sin(volume.yaw);
   const along = new THREE.Vector3(cos, 0, sin);
   const out = new THREE.Vector3(-sin, 0, cos);
   const center = new THREE.Vector3(volume.x, 0, volume.z);
-  const corner = (a: number, o: number, y: number): THREE.Vector3 =>
-    center.clone().addScaledVector(along, a).addScaledVector(out, o).setY(y);
-  // The roof sits on the wall top, not on the unsnapped height.
-  const height = snappedHeight(volume, dims);
+  return {
+    along,
+    out,
+    corner: (a: number, o: number, y: number): THREE.Vector3 =>
+      center.clone().addScaledVector(along, a).addScaledVector(out, o).setY(y),
+  };
+}
 
-  // The roof keeps the volume's tint, dropped toward the dark roof base: a
-  // block's roofs vary with its walls instead of one flat colour.
-  builder.tint = [
-    ROOF_TINT[0] * volume.tint[0],
-    ROOF_TINT[1] * volume.tint[1],
-    ROOF_TINT[2] * volume.tint[2],
-  ];
+/**
+ * The 双坡 gable: a closed shell over the wall top.
+ *
+ * The ridge runs along the facade, so the gable ends face the side streets and
+ * the street itself sees a clean saw-free band. The eaves overhang the depth
+ * by 6% on each side, and the shell is **closed**: the slope, the two gable
+ * ends and the soffit. A walker standing under the overhang looks straight up
+ * into the slope's back face, and with back-face culling that is a hole in the
+ * roof -- and through the hole, sky.
+ */
+function pushGable(
+  builder: MeshBuilder,
+  volume: Volume,
+  rise: number,
+  height: number,
+  frame: Frame,
+): void {
+  const halfWidth = volume.width * 0.5;
+  const halfDepth = volume.depth * 0.5;
+  // The eave hangs past the wall on both sides.
+  const eave = halfDepth * (1 + 2 * GABLE_EAVE);
+  const { corner, along, out } = frame;
+  const ridge = height + rise;
+
+  // The two slopes, each draining to one eave. The normal follows the slope:
+  // steep for a tall rise, flat for a wide eave.
+  builder.quad(
+    corner(-halfWidth, eave, height),
+    corner(halfWidth, eave, height),
+    corner(halfWidth, 0, ridge),
+    corner(-halfWidth, 0, ridge),
+    new THREE.Vector3().addScaledVector(out, rise).add(new THREE.Vector3(0, eave, 0)).normalize(),
+    ROOF_UV,
+  );
+  builder.quad(
+    corner(halfWidth, -eave, height),
+    corner(-halfWidth, -eave, height),
+    corner(-halfWidth, 0, ridge),
+    corner(halfWidth, 0, ridge),
+    new THREE.Vector3().addScaledVector(out, -rise).add(new THREE.Vector3(0, eave, 0)).normalize(),
+    ROOF_UV,
+  );
+
+  // The 山墙: the gable-end walls. They reach the eave, not just the wall
+  // line: the slope's edge ends at the eave, so a cap at the wall line leaves
+  // a thin wedge of sky between the roof plane and the gable at each end.
+  builder.tri(
+    corner(halfWidth, eave, height),
+    corner(halfWidth, -eave, height),
+    corner(halfWidth, 0, ridge),
+    along,
+  );
+  builder.tri(
+    corner(-halfWidth, -eave, height),
+    corner(-halfWidth, eave, height),
+    corner(-halfWidth, 0, ridge),
+    along.clone().negate(),
+  );
+
+  // The 檐底 soffit: the underside of the overhang.
+  builder.quad(
+    corner(-halfWidth, -eave, height),
+    corner(halfWidth, -eave, height),
+    corner(halfWidth, eave, height),
+    corner(-halfWidth, eave, height),
+    new THREE.Vector3(0, -1, 0),
+    ROOF_UV,
+  );
+}
+
+/**
+ * The 女儿墙 ring: a flat deck behind four thin walls.
+ *
+ * The wall thickness stays absolute at 0.25 m: a baked ring would scale with
+ * the building and end up metres thick on a 40 m slab. The deck stays visible
+ * inside the ring, which is the whole point of a parapet seen from below.
+ */
+function pushParapet(
+  builder: MeshBuilder,
+  volume: Volume,
+  rise: number,
+  height: number,
+  frame: Frame,
+): void {
+  const halfWidth = volume.width * 0.5;
+  const halfDepth = volume.depth * 0.5;
+  const wall = PARAPET_WALL;
+  const { corner, along, out } = frame;
+
+  // The deck the ring encloses.
   builder.quad(
     corner(-halfWidth, halfDepth, height),
     corner(halfWidth, halfDepth, height),
     corner(halfWidth, -halfDepth, height),
     corner(-halfWidth, -halfDepth, height),
     new THREE.Vector3(0, 1, 0),
-    [
-      [0, 0],
-      [1, 0],
-      [1, 1],
-      [0, 1],
-    ],
+    ROOF_UV,
   );
+
+  // The ring: the front and back walls span the whole frontage, the two side
+  // walls fit between them.
+  builder.box(
+    corner(0, halfDepth - wall * 0.5, 0), along, out,
+    volume.width, rise, wall, height,
+  );
+  builder.box(
+    corner(0, -(halfDepth - wall * 0.5), 0), along, out,
+    volume.width, rise, wall, height,
+  );
+  builder.box(
+    corner(halfWidth - wall * 0.5, 0, 0), along, out,
+    wall, rise, volume.depth - wall * 2, height,
+  );
+  builder.box(
+    corner(-(halfWidth - wall * 0.5), 0, 0), along, out,
+    wall, rise, volume.depth - wall * 2, height,
+  );
+}
+
+/**
+ * The 锯齿 sawtooth: wedge teeth repeating along the frontage.
+ *
+ * The teeth cut the skyline into the zigzag that reads as a factory, and the
+ * valley floor between them stays closed, so a walker looking up sees a roof
+ * and not the sky through a gap.
+ */
+function pushSawtooth(
+  builder: MeshBuilder,
+  volume: Volume,
+  profile: RoofProfile,
+  rise: number,
+  height: number,
+  frame: Frame,
+): void {
+  const halfWidth = volume.width * 0.5;
+  const halfDepth = volume.depth * 0.5;
+  const { corner, along, out } = frame;
+  const { count, width } = roofTeeth(profile, volume.width);
+
+  // The valley floor: the deck the teeth stand on.
+  builder.quad(
+    corner(-halfWidth, halfDepth, height),
+    corner(halfWidth, halfDepth, height),
+    corner(halfWidth, -halfDepth, height),
+    corner(-halfWidth, -halfDepth, height),
+    new THREE.Vector3(0, 1, 0),
+    ROOF_UV,
+  );
+
+  for (let i = 0; i < count; i++) {
+    const low = -halfWidth + i * width;
+    const high = low + width;
+    const top = height + rise;
+
+    // The slope, rising from the tooth's low edge towards the glazed face.
+    builder.quad(
+      corner(low, -halfDepth, height),
+      corner(low, halfDepth, height),
+      corner(high, halfDepth, top),
+      corner(high, -halfDepth, top),
+      new THREE.Vector3().addScaledVector(along, -rise).add(new THREE.Vector3(0, width, 0)).normalize(),
+      ROOF_UV,
+    );
+    // The glazed vertical face at the tooth's high edge.
+    builder.quad(
+      corner(high, halfDepth, height),
+      corner(high, -halfDepth, height),
+      corner(high, -halfDepth, top),
+      corner(high, halfDepth, top),
+      along,
+      ROOF_UV,
+    );
+    // The two end caps.
+    builder.tri(
+      corner(low, -halfDepth, height),
+      corner(high, -halfDepth, top),
+      corner(high, -halfDepth, height),
+      out.clone().negate(),
+    );
+    builder.tri(
+      corner(high, halfDepth, height),
+      corner(high, halfDepth, top),
+      corner(low, halfDepth, height),
+      out,
+    );
+    // The underside, for the same reason as the gable's soffit.
+    builder.quad(
+      corner(low, halfDepth, height),
+      corner(high, halfDepth, height),
+      corner(high, -halfDepth, height),
+      corner(low, -halfDepth, height),
+      new THREE.Vector3(0, -1, 0),
+      ROOF_UV,
+    );
+  }
+}
+
+/**
+ * The roof of a volume: the shape its style wears.
+ *
+ * The roof sits on the wall top, not on the unsnapped height, and it keeps
+ * the volume's tint dropped toward the dark roof base: a block's roofs vary
+ * with its walls instead of one flat colour.
+ *
+ * The roof's own clutter -- water tanks, stair bulkheads, vents -- is not
+ * built here: it belongs to the building, not to its roof, and it is planned
+ * per building in `src/core/buildingProps.ts`.
+ */
+function pushRoof(builder: MeshBuilder, volume: Volume, dims: { bay: number; floor: number }): void {
+  const profile = roofProfile(volume.style);
+  const rise = roofRise(profile, volume.roofVariant);
+  const height = snappedHeight(volume, dims);
+  const frame = frameOf(volume);
+  const tint = roofTint(volume.style);
+  builder.tint = [tint[0] * volume.tint[0], tint[1] * volume.tint[1], tint[2] * volume.tint[2]];
+
+  switch (profile.kind) {
+    case 'gable':
+      pushGable(builder, volume, rise, height, frame);
+      break;
+    case 'parapet':
+      pushParapet(builder, volume, rise, height, frame);
+      break;
+    case 'sawtooth':
+      pushSawtooth(builder, volume, profile, rise, height, frame);
+      break;
+  }
   builder.tint = [1, 1, 1];
 }
 
@@ -415,6 +611,7 @@ export function buildCityGeometry(plan: CityPlan): CityGeometry {
       height: building.height,
       yaw: building.yaw,
       variant: buildingVariant(building.x, building.z),
+      roofVariant: facadeVariant(building.x, building.z),
       tint: buildingTint(building.x, building.z),
     });
   }
@@ -428,6 +625,7 @@ export function buildCityGeometry(plan: CityPlan): CityGeometry {
       height: building.height,
       yaw: building.yaw,
       variant: buildingVariant(building.x, building.z),
+      roofVariant: facadeVariant(building.x, building.z),
       tint: buildingTint(building.x, building.z),
     });
   }
@@ -500,6 +698,16 @@ export function buildCity(scene: THREE.Scene, plan: CityPlan): THREE.Group {
   );
   roofs.name = 'roofs';
   group.add(roofs);
+
+  // The facade and rooftop props: the awnings, condensers, drainpipes,
+  // balconies and roof tanks. One merged buffer for the whole city, so the
+  // clutter costs a single draw call.
+  const fixtures = new THREE.Mesh(
+    buildBuildingPropsGeometry(plan.buildings),
+    new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.92, metalness: 0.0, vertexColors: true }),
+  );
+  fixtures.name = 'fixtures';
+  group.add(fixtures);
 
   scene.add(group);
   return group;

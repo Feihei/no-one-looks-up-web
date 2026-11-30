@@ -15,12 +15,14 @@
 9. **细长物体不要用 GL 线**：`LineSegments` 在 WebGL 里恒定 1 设备像素、亚像素覆盖率只有一半，走动时会在像素行之间跳（实测亮度抖动 85.7%）。电线已换成朝向相机的条带（`props.ts`），且必须保留**屏幕空间最小宽度**（`WIRE_MIN_PIXELS`）——窄于约 1.2 px 会从 4x MSAA 的采样点之间漏过去，断成珠链。
 10. **环境图重烘要交回新纹理**：`PMREMGenerator.fromEquirectangular()` 每次返回**新的** render target，`scene.environment` 不会自动跟随。`sky.setCover()` 走 `onEnvironment` 回调交新纹理并 `dispose()` 旧的；漏了这步，重烘会静默无效（表现为"改了没反应"）。
 11. **墙面绕序必须与法向一致**：`MeshBuilder.quad` 按声明法向推导三角绕序（法向是唯一事实来源），所以只要法向朝外，面一定画得出来。反过来，**法向写错 = 整张面从外面被剔掉**（背面剔除按绕序走，不看法向）——症状是楼体没有侧墙、像一片薄片墙。改城市/树的网格后先跑 `src/render/city.test.ts` 与 `src/render/trees.test.ts` 的关系型断言。
+12. **屋顶按风格分形态，别再统一平顶**：老城=双坡（**封闭壳体**：两坡 + 山墙端盖到檐 + 檐底 soffit，缺一面就是从檐下能看见天的洞）、厂房=锯齿（沿临街面 6 m 一齿，谷底要封）、公寓/城中村=0.25 m 薄墙女儿墙环（平台要露出来）。profile 在 `src/core/roof.ts`，几何在 `src/render/city.ts`；屋顶 tint 必须**暗于自己的墙**，否则楼顶和墙糊成一体。壳体闭合性由 `src/render/city.test.ts` 的"每条有向边都有反向伙伴"断言盯着。
+13. **墙面挂件用街道坐标系 = 镜像**：雨棚/阳台/外挂楼梯挂在**临街那面墙**（Web 的 `out` 轴指向街区内部，所以临街面在 `across = -depth/2`）。街道坐标系是楼体坐标系的镜像，镜像翻转绕序——`FixtureMesh.mirrored` 让绕序和法向一起翻，否则挂件被背面剔除、在外面直接看不见。挂件规划在 `src/core/buildingProps.ts`（按建筑位置播种，不吃生成流），网格在 `src/render/buildingProps.ts`。
 
 ## 怎么验证改动
 
 ```bash
 npx tsc --noEmit     # 类型
-npx vitest run       # src/core 62 个 + src/render 19 个，共 81
+npx vitest run       # src/core 87 个 + src/render 26 个，共 113
 npm run dev          # http://localhost:5173
 ```
 
@@ -62,8 +64,10 @@ CONFIGS='[{"name":"base"}]' SHOT_CLIP=600,200,240,360 PROBE_ROWS=250 PROBE_X=250
 | [docs/adr-0001-web-build.md](docs/adr-0001-web-build.md) | Web 版技术选型 ADR（天空管线、与 Bevy 端的分工） |
 | [docs/progress-2026-11-24.md](docs/progress-2026-11-24.md) | 最近一轮渲染问题诊断与修复的交接记录 + 剩余 backlog |
 
-## 当前待办（2026-11-25）
+## 当前待办（2026-11-27）
 
 2026-11-25 已清掉原先的前三项：切季改为分帧预算重烘（同步 27 ms → 0.1 ms）、电线换成面向相机的条带（亮度抖动 85.7% → 0%）、环境图按 cover 调制并新增 `sky.setCover()`。详见 progress 文档《第四轮》。
 
-剩余按影响排序：①全阴（cover=1）时云底有一条硬直边界，已确认来自云 march 的密度剖面而非 IBL，属云的形态问题；②`setCover()` 还没接进游戏（cover 仍固定 0.5），做动态天气需要一个天气驱动 + 重烘节流；③立面 512px 贴图极近景仍有 1-2 纹素过渡（mip 正常行为）；④小项 `uTime` 精度、wear 的 emissive 亮度。
+2026-11-27 第六轮补上了**模型层**（progress 文档《第六轮》）：屋顶按风格分形态（老城双坡 / 厂房锯齿 / 公寓与城中村的薄墙女儿墙环，profile 在 `src/core/roof.ts`）、电线杆横担（挂高 6.6 m，顶线落在横担上）、路灯灯具造型（灯罩 + 下垂透镜 + 固定 1.4 m 短臂）与悬挑灯臂。
+
+剩余按影响排序：①**跨街层没移植**（跨街电线、防护棚——Rust `overhead.rs`，相机从底下穿过的唯一一层几何）；②全阴（cover=1）时云底有一条硬直边界，已确认来自云 march 的密度剖面而非 IBL，属云的形态问题；③`setCover()` 还没接进游戏（cover 仍固定 0.5），做动态天气需要一个天气驱动 + 重烘节流；④立面 512px 贴图极近景仍有 1-2 纹素过渡（mip 正常行为）；⑤小项 `uTime` 精度、wear 的 emissive 亮度。

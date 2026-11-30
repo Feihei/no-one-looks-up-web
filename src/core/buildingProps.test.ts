@@ -1,0 +1,180 @@
+/**
+ * The facade and rooftop props.
+ *
+ * The props are what turn a textured box into a building someone lives in, so
+ * the rules they follow are pinned by relations: the wall props hang on the
+ * facade plane, the roof props stand on the wall top, the condenser grid is
+ * capped so one building cannot end up tiled with them, and the props of two
+ * neighbouring houses never read as one repeated set.
+ */
+
+import { describe, expect, it } from 'vitest';
+
+import { BlockType } from './layoutGraph';
+import {
+  AC_DEPTH,
+  APARTMENT_AC_CAP,
+  AWNING_MOUNT,
+  VILLAGE_AC_CAP,
+  type PropBuilding,
+  planBuildingProps,
+} from './buildingProps';
+import { facadeDims } from './facade';
+import { SAWTOOTH_PITCH } from './roof';
+
+/** A row of buildings of one kind, spread along a street. */
+function row(kind: BlockType, count: number, width: number, depth: number, height: number): PropBuilding[] {
+  const buildings: PropBuilding[] = [];
+  for (let i = 0; i < count; i++) {
+    buildings.push({
+      kind,
+      x: 12.5 + i * 6.3,
+      z: 40.25 + i * 0.11,
+      width,
+      depth,
+      height,
+      yaw: 0,
+    });
+  }
+  return buildings;
+}
+
+/** The wall top of a building: the walls are snapped to whole floors. */
+function wallTop(building: PropBuilding): number {
+  const dims = facadeDims(
+    building.kind === BlockType.Apartment
+      ? 'apartment'
+      : building.kind === BlockType.Factory
+        ? 'factory'
+        : building.kind === BlockType.UrbanVillage
+          ? 'urban_village'
+          : 'old_city',
+  );
+  return Math.max(1, Math.round(building.height / dims.floor)) * dims.floor;
+}
+
+describe('the building props', () => {
+  it('is a pure function of where the building stands', () => {
+    const building = row(BlockType.OldCity, 1, 6, 5, 6)[0];
+    expect(planBuildingProps(building)).toEqual(planBuildingProps(building));
+
+    // ... and two neighbours do not end up with the same set.
+    const [first, second] = row(BlockType.OldCity, 2, 6, 5, 6);
+    expect(planBuildingProps(first)).not.toEqual(planBuildingProps(second));
+  });
+
+  it('hangs the wall props on the facade plane', () => {
+    for (const building of row(BlockType.OldCity, 12, 6, 5, 6)) {
+      for (const prop of planBuildingProps(building)) {
+        if (prop.kind !== 'awning' && prop.kind !== 'downspout') continue;
+        // The facade plane is at -depth / 2: the street side of the block.
+        expect(prop.across).toBeCloseTo(-building.depth * 0.5, 6);
+      }
+    }
+  });
+
+  it('hangs the condensers just off the wall', () => {
+    for (const building of row(BlockType.Apartment, 8, 30, 13, 18)) {
+      for (const prop of planBuildingProps(building)) {
+        if (prop.kind !== 'ac_unit') continue;
+        // The box sticks out by its own depth, and not one millimetre more:
+        // a condenser hanging in the air reads as a mistake.
+        expect(prop.across).toBeCloseTo(-building.depth * 0.5 - AC_DEPTH * 0.5, 6);
+        expect(prop.size[2]).toBeCloseTo(AC_DEPTH, 6);
+      }
+    }
+  });
+
+  it('stands the roof props on the wall top', () => {
+    for (const building of row(BlockType.Apartment, 8, 30, 13, 18)) {
+      const top = wallTop(building);
+      for (const prop of planBuildingProps(building)) {
+        if (prop.kind !== 'water_tank' && prop.kind !== 'stair_box') continue;
+        expect(prop.base).toBeCloseTo(top, 6);
+        // And they stay inside the deck.
+        expect(Math.abs(prop.along)).toBeLessThanOrEqual(building.width * 0.45);
+        expect(Math.abs(prop.across)).toBeLessThanOrEqual(building.depth * 0.45);
+      }
+    }
+  });
+
+  it('caps the condenser grid', () => {
+    // A twelve-bay, six-floor slab would tile its whole wall with boxes at a
+    // 0.18 roll, so the grid is capped.
+    const apartments = row(BlockType.Apartment, 8, 40, 13, 18);
+    for (const building of apartments) {
+      const condensers = planBuildingProps(building).filter((p) => p.kind === 'ac_unit').length;
+      expect(condensers).toBeLessThanOrEqual(APARTMENT_AC_CAP);
+    }
+    for (const building of row(BlockType.UrbanVillage, 8, 7, 8, 9)) {
+      const condensers = planBuildingProps(building).filter((p) => p.kind === 'ac_unit').length;
+      expect(condensers).toBeLessThanOrEqual(VILLAGE_AC_CAP);
+    }
+  });
+
+  it('stacks one stair flight per storey', () => {
+    for (const building of row(BlockType.UrbanVillage, 12, 7, 8, 9)) {
+      const stairs = planBuildingProps(building).filter((p) => p.kind === 'external_stair');
+      if (stairs.length === 0) continue;
+      // The flights are one per storey, each one starting a storey higher.
+      expect(stairs.length).toBe(Math.round(building.height / 3.0));
+      for (let i = 0; i < stairs.length; i++) {
+        expect(stairs[i].base).toBeCloseTo(i * 3.0, 6);
+      }
+    }
+  });
+
+  it('puts the awnings and balconies only where they belong', () => {
+    // The apartment hangs balconies, the old city and the village hang
+    // awnings, and the factory hangs neither.
+    const apartments = row(BlockType.Apartment, 8, 30, 13, 18).flatMap(planBuildingProps);
+    expect(apartments.filter((p) => p.kind === 'balcony').length).toBeGreaterThan(0);
+    expect(apartments.filter((p) => p.kind === 'awning').length).toBe(0);
+
+    const factory = row(BlockType.Factory, 4, 50, 50, 24).flatMap(planBuildingProps);
+    expect(factory.filter((p) => p.kind === 'awning' || p.kind === 'balcony').length).toBe(0);
+    // The factory's stack is the tall one.
+    for (const prop of factory.filter((p) => p.kind === 'chimney')) {
+      expect(prop.size[1]).toBeGreaterThan(5);
+    }
+  });
+
+  it('hangs the awnings at the shopfront height', () => {
+    for (const building of row(BlockType.OldCity, 12, 6, 5, 6)) {
+      for (const prop of planBuildingProps(building)) {
+        if (prop.kind !== 'awning') continue;
+        expect(prop.base).toBeCloseTo(AWNING_MOUNT, 6);
+      }
+    }
+  });
+
+  it('stands the roof vents in the valleys between the teeth', () => {
+    // A vent anywhere else would be planted inside a slope.
+    const width = 50;
+    const valleys: number[] = [];
+    const count = Math.max(1, Math.round(width / SAWTOOTH_PITCH));
+    for (let i = 0; i <= count; i++) valleys.push(-width * 0.5 + (i * width) / count);
+    for (const building of row(BlockType.Factory, 6, width, 50, 24)) {
+      for (const prop of planBuildingProps(building)) {
+        if (prop.kind !== 'roof_vent') continue;
+        expect(prop.base).toBeCloseTo(wallTop(building), 6);
+        const nearest = Math.min(...valleys.map((v) => Math.abs(v - prop.along)));
+        expect(nearest).toBeLessThan(1e-6);
+      }
+    }
+  });
+
+  it('keeps the props over their own building', () => {
+    // Nothing may drift into the street: the street is the negative space
+    // between the blocks, and a prop standing in it is a pole in the walker's
+    // way. The awning is the one exception -- it hangs over the pavement on
+    // purpose, a metre out.
+    for (const building of row(BlockType.UrbanVillage, 12, 7, 8, 9)) {
+      for (const prop of planBuildingProps(building)) {
+        const reach = prop.kind === 'awning' ? 1.0 : 0.4;
+        expect(prop.across).toBeGreaterThan(-building.depth * 0.5 - reach);
+        expect(Math.abs(prop.along)).toBeLessThanOrEqual(building.width * 0.5 + 0.2);
+      }
+    }
+  });
+});

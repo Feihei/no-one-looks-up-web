@@ -1,18 +1,33 @@
 /**
- * The meshes of the street furniture: poles, lamp brackets, lamp heads and
- * the wire runs.
+ * The meshes of the street furniture: poles, crossarms, lamp brackets, lamp
+ * heads and the wire runs.
  *
  * The Bevy build spawns one entity per prop and gives the lamp lenses a draw
  * distance, because a thin glowing plate at 200 m flickers instead of fading.
  * The web build keeps that rule: the heads are an instanced mesh whose far
  * instances are collapsed, everything else is always drawn.
+ *
+ * The brackets are baked at real size, like the Rust build's: a mount plate,
+ * a drooping arm and a housing do not survive being stretched, and the wire
+ * run has to meet the crossarm at a fixed height.
  */
 
 import * as THREE from 'three';
 
+import { FixtureMesh } from './fixtureMesh';
 import {
+  CROSSARM_HALF,
+  CROSSARM_MOUNT,
+  LAMP_ARM_LENGTH,
   LAMP_EMISSIVE,
   LAMP_GLOW_RANGE,
+  LONG_LAMP_HOUSING_BOTTOM,
+  LONG_LAMP_LENS_BOTTOM,
+  LONG_LAMP_REACH,
+  LONG_LAMP_RISE,
+  LONG_LAMP_RISER,
+  LONG_LAMP_RUN_UNDER,
+  POLE_DIAMETER,
   POLE_HEIGHT,
   WIRE_SAG,
   type StreetFurniture,
@@ -79,11 +94,109 @@ const WIRE_FRAGMENT_SHADER = /* glsl */ `
   }
 `;
 
+/**
+ * The crossarm: a horizontal beam across the pole top with two insulator pegs
+ * where the wire run sits, plus a clamp around the pole.
+ *
+ * Baked at real size, because the arm's proportions -- beam to peg to clamp --
+ * do not survive scaling. The beam runs along the local x, so the instance's
+ * yaw lays it square across the street.
+ */
+function crossarmGeometry(): THREE.BufferGeometry {
+  const mesh = new FixtureMesh();
+  const h = CROSSARM_HALF;
+  // The beam, slightly wider than deep so it reads as a timber/steel arm.
+  mesh.addBox([-h, -0.055, -0.065], [h, 0.055, 0.065]);
+  // Insulator pegs: where the outer two wires sit.
+  for (const x of [-h * 0.72, h * 0.72]) {
+    mesh.addBox([x - 0.045, 0.055, -0.045], [x + 0.045, 0.2, 0.045]);
+  }
+  // The clamp: the collar that holds the arm against the pole.
+  mesh.addBox([-0.1, -0.2, -0.1], [0.1, 0.055, 0.1]);
+  return mesh.build();
+}
+
+/**
+ * The short lamp bracket: a mount plate against the pole face, a thin arm
+ * reaching local +x and the head housing hanging under its far end.
+ */
+function lampArmGeometry(): THREE.BufferGeometry {
+  const mesh = new FixtureMesh();
+  mesh.addBox([-0.09, -0.09, -0.05], [0.09, 0.09, 0.05]);
+  mesh.addBox([0, -0.04, -0.04], [LAMP_ARM_LENGTH, 0.02, 0.04]);
+  mesh.addBox([LAMP_ARM_LENGTH - 0.25, -0.15, -0.12], [LAMP_ARM_LENGTH, 0, 0.12]);
+  return mesh.build();
+}
+
+/**
+ * The lamp head: the glowing lens that hangs under the bracket's housing.
+ *
+ * It has to **protrude** from the housing: the housing is a closed box, so a
+ * lens inside it would be occluded and the one emissive prop in the city
+ * would never show a lit pixel. The lens hangs 1.8 cm below the housing's
+ * underside, which is the face a walker at eye height sees it from.
+ */
+function lampHeadGeometry(): THREE.BufferGeometry {
+  const mesh = new FixtureMesh();
+  mesh.addBox(
+    [LAMP_ARM_LENGTH - 0.21, -0.168, -0.095],
+    [LAMP_ARM_LENGTH - 0.04, -0.14, 0.095],
+  );
+  return mesh.build();
+}
+
+/**
+ * The long bracket: a mount plate against the pole, a diagonal riser, a level
+ * run out over the road, and a head housing hanging from its end.
+ *
+ * The two-segment shape is the point: the riser leaves the pole face at about
+ * 26 degrees and the run is dead level. A long cantilever that steps down
+ * halfway reads as a bent stick.
+ */
+function longLampArmGeometry(): THREE.BufferGeometry {
+  const mesh = new FixtureMesh();
+  // The mount plate bolted to the pole face.
+  mesh.addBox([-0.1, -0.11, -0.07], [0.1, 0.11, 0.07]);
+  // The riser: a diagonal strut from the plate up to the level run.
+  const riseRun = Math.atan(LONG_LAMP_RISE / LONG_LAMP_RISER);
+  const length = Math.hypot(LONG_LAMP_RISER, LONG_LAMP_RISE);
+  mesh.addBoxRotatedZ([0.02, -0.05, -0.05], [length, 0.05, 0.05], [0.02, 0], riseRun);
+  // The level run from the riser's top out to the head.
+  mesh.addBox(
+    [LONG_LAMP_RISER - 0.06, LONG_LAMP_RUN_UNDER, -0.045],
+    [LONG_LAMP_REACH - 0.36, LONG_LAMP_RISE, 0.045],
+  );
+  // The head housing, hanging under the run's end.
+  mesh.addBox(
+    [LONG_LAMP_REACH - 0.36, LONG_LAMP_HOUSING_BOTTOM, -0.13],
+    [LONG_LAMP_REACH, LONG_LAMP_RUN_UNDER + 0.02, 0.13],
+  );
+  return mesh.build();
+}
+
+/** The glowing lens under the long bracket's head housing. */
+function longLampHeadGeometry(): THREE.BufferGeometry {
+  const mesh = new FixtureMesh();
+  mesh.addBox(
+    [LONG_LAMP_REACH - 0.32, LONG_LAMP_LENS_BOTTOM, -0.1],
+    [LONG_LAMP_REACH - 0.06, LONG_LAMP_HOUSING_BOTTOM + 0.01, 0.1],
+  );
+  return mesh.build();
+}
+
 export class StreetProps {
   readonly group = new THREE.Group();
 
   private readonly lampHeads: THREE.InstancedMesh;
+  private readonly longLampHeads: THREE.InstancedMesh;
+  /** The poles the short brackets hang from: the instances' own origin. */
+  private readonly lampAnchors: readonly THREE.Vector3[];
+  /** The short brackets' heads, for the glow range. */
   private readonly lampPositions: readonly THREE.Vector3[];
+  /** The poles the long brackets hang from: the instances' own origin. */
+  private readonly longLampAnchors: readonly THREE.Vector3[];
+  /** The long brackets' heads, for the glow range. */
+  private readonly longLampPositions: readonly THREE.Vector3[];
   private readonly wireMaterial: THREE.ShaderMaterial;
   private readonly lastCull = new THREE.Vector3(1e9, 0, 1e9);
 
@@ -95,7 +208,9 @@ export class StreetProps {
       roughness: 0.9,
       metalness: 0.0,
     });
-    const poleGeometry = new THREE.CylinderGeometry(0.11, 0.16, 1, 8);
+    // A concrete pole of one thickness: the Rust build scales a unit cylinder
+    // to 0.28 m across, so the web pole is a plain column, not a taper.
+    const poleGeometry = new THREE.CylinderGeometry(POLE_DIAMETER * 0.5, POLE_DIAMETER * 0.5, 1, 10);
     poleGeometry.translate(0, 0.5, 0);
     const poles = new THREE.InstancedMesh(poleGeometry, poleMaterial, furniture.poles.length);
 
@@ -113,36 +228,49 @@ export class StreetProps {
     poles.instanceMatrix.needsUpdate = true;
     this.group.add(poles);
 
-    // The lamp brackets: a thin arm reaching out over the road.
-    const armGeometry = new THREE.BoxGeometry(1, 0.09, 0.09);
-    armGeometry.translate(0.5, 0, 0);
+    // The crossarms: the beams the three-wire run meets, square across the
+    // street with a small yaw of their own.
+    const crossarms = new THREE.InstancedMesh(
+      crossarmGeometry(),
+      new THREE.MeshStandardMaterial({ color: 0x2f2924, roughness: 0.9, metalness: 0.0 }),
+      furniture.poles.length,
+    );
+    furniture.poles.forEach((pole, index) => {
+      quaternion.setFromAxisAngle(new THREE.Vector3(0, 1, 0), pole.crossarmYaw);
+      position.set(pole.x, CROSSARM_MOUNT, pole.z);
+      scale.set(1, 1, 1);
+      matrix.compose(position, quaternion, scale);
+      crossarms.setMatrixAt(index, matrix);
+    });
+    crossarms.instanceMatrix.needsUpdate = true;
+    this.group.add(crossarms);
+
+    // The lamp brackets: a mount plate on the pole and an arm reaching out
+    // over the road.
     const arms = new THREE.InstancedMesh(
-      armGeometry,
+      lampArmGeometry(),
       new THREE.MeshStandardMaterial({ color: 0x2f2924, roughness: 0.9, metalness: 0.0 }),
       furniture.lamps.length,
     );
 
-    // The heads: a warm plate. The colour goes past 1 so the resolve pass's
+    // The heads: a warm lens. The colour goes past 1 so the resolve pass's
     // tonemap blows it into a glow.
-    const headGeometry = new THREE.BoxGeometry(0.62, 0.2, 0.34);
     const headMaterial = new THREE.MeshBasicMaterial({
       // Warm amber: the tonemap turns a flat white into a grey blob, so the
       // head keeps a strong red/green ratio and a low blue.
       color: new THREE.Color(LAMP_EMISSIVE * 0.5, LAMP_EMISSIVE * 0.175, LAMP_EMISSIVE * 0.04),
     });
-    this.lampHeads = new THREE.InstancedMesh(headGeometry, headMaterial, furniture.lamps.length);
+    this.lampHeads = new THREE.InstancedMesh(lampHeadGeometry(), headMaterial, furniture.lamps.length);
 
     furniture.lamps.forEach((lamp, index) => {
       const dx = lamp.x - lamp.poleX;
       const dz = lamp.z - lamp.poleZ;
       quaternion.setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.atan2(-dz, dx));
-      position.set(lamp.poleX, lamp.y + 0.25, lamp.poleZ);
-      scale.set(lamp.armLength, 1, 1);
+      position.set(lamp.poleX, lamp.y, lamp.poleZ);
+      scale.set(1, 1, 1);
       matrix.compose(position, quaternion, scale);
       arms.setMatrixAt(index, matrix);
 
-      position.set(lamp.x, lamp.y, lamp.z);
-      scale.set(1, 1, 1);
       matrix.compose(position, quaternion, scale);
       this.lampHeads.setMatrixAt(index, matrix);
     });
@@ -150,7 +278,43 @@ export class StreetProps {
     this.lampHeads.instanceMatrix.needsUpdate = true;
     this.group.add(arms, this.lampHeads);
 
+    this.lampAnchors = furniture.lamps.map(
+      (lamp) => new THREE.Vector3(lamp.poleX, lamp.y, lamp.poleZ),
+    );
     this.lampPositions = furniture.lamps.map((lamp) => new THREE.Vector3(lamp.x, lamp.y, lamp.z));
+
+    // The long brackets: the ones that climb off the pole and reach over the
+    // middle of the roadway.
+    const longArms = new THREE.InstancedMesh(
+      longLampArmGeometry(),
+      new THREE.MeshStandardMaterial({ color: 0x2f2924, roughness: 0.9, metalness: 0.0 }),
+      furniture.longLamps.length,
+    );
+    this.longLampHeads = new THREE.InstancedMesh(
+      longLampHeadGeometry(),
+      headMaterial,
+      furniture.longLamps.length,
+    );
+    furniture.longLamps.forEach((lamp, index) => {
+      const dx = lamp.x - lamp.poleX;
+      const dz = lamp.z - lamp.poleZ;
+      quaternion.setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.atan2(-dz, dx));
+      position.set(lamp.poleX, lamp.y, lamp.poleZ);
+      scale.set(1, 1, 1);
+      matrix.compose(position, quaternion, scale);
+      longArms.setMatrixAt(index, matrix);
+      this.longLampHeads.setMatrixAt(index, matrix);
+    });
+    longArms.instanceMatrix.needsUpdate = true;
+    this.longLampHeads.instanceMatrix.needsUpdate = true;
+    this.group.add(longArms, this.longLampHeads);
+
+    this.longLampAnchors = furniture.longLamps.map(
+      (lamp) => new THREE.Vector3(lamp.poleX, lamp.y, lamp.poleZ),
+    );
+    this.longLampPositions = furniture.longLamps.map(
+      (lamp) => new THREE.Vector3(lamp.x, lamp.y, lamp.z),
+    );
 
     // The wire runs: a sagging polyline per span and height, drawn as a
     // camera-facing ribbon. A GL line cannot be widened, and its one-pixel
@@ -216,6 +380,10 @@ export class StreetProps {
    * The update is skipped while the camera stands still, so the walk does
    * not pay for it every frame. The head shrinks to nothing over the last
    * 12 m instead of popping out of existence at the range boundary.
+   *
+   * The lens is baked at the far end of its bracket, so the instance stays
+   * anchored on the pole: the fade scales the lens down towards the pole
+   * instead of teleporting it.
    */
   update(cameraPosition: THREE.Vector3): void {
     if (cameraPosition.distanceToSquared(this.lastCull) < 16) return;
@@ -229,12 +397,23 @@ export class StreetProps {
       const dist = p.distanceTo(cameraPosition);
       const fade = THREE.MathUtils.clamp((LAMP_GLOW_RANGE - dist) / 12, 0, 1);
       const s = fade * fade * (3 - 2 * fade);
-      position.copy(p);
+      position.copy(this.lampAnchors[index]);
       scale.set(s, s, s);
       matrix.compose(position, quaternion, scale);
       this.lampHeads.setMatrixAt(index, matrix);
     });
     this.lampHeads.instanceMatrix.needsUpdate = true;
+
+    this.longLampPositions.forEach((p, index) => {
+      const dist = p.distanceTo(cameraPosition);
+      const fade = THREE.MathUtils.clamp((LAMP_GLOW_RANGE - dist) / 12, 0, 1);
+      const s = fade * fade * (3 - 2 * fade);
+      position.copy(this.longLampAnchors[index]);
+      scale.set(s, s, s);
+      matrix.compose(position, quaternion, scale);
+      this.longLampHeads.setMatrixAt(index, matrix);
+    });
+    this.longLampHeads.instanceMatrix.needsUpdate = true;
   }
 }
 
