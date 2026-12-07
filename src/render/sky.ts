@@ -45,6 +45,41 @@ const SUN_LUT_WIDTH = 64;
 const WEATHER_EXTENT_M = 16000;
 const WEATHER_TEXELS = 256;
 
+/**
+ * The dusk grade: the hues the sky is given, in linear radiance.
+ *
+ * This is an **art layer**, and it is off by default (`grade: 0`). The sky's
+ * colour comes from the scattering model: the ozone layer in
+ * `atmosphere.glsl` eats the green out of the sunlight on its long way in,
+ * and what is left is orange low down, violet through the middle and
+ * blue-violet at the zenith. That is the physical answer, and it is the one
+ * the game ships.
+ *
+ * The grade exists for the case where the model has to be pushed somewhere
+ * the physics will not go on its own. It replaces the hue the model produced
+ * with a hand-picked one and keeps the model's luminance, so it moves colour
+ * without moving exposure.
+ *
+ * The four colours are the targets the sky turns through:
+ *
+ *   rose    over the horizon, away from the sun — the belt of Venus
+ *   purple  through the middle of the sky
+ *   violet  at the zenith, where a real dusk is deep violet and not the
+ *           flat cyan blue the model gives on its own
+ *   orange  around the sun, where the direct glare belongs
+ */
+const TWILIGHT_COLOR: [number, number, number] = [0.58, 0.19, 0.42];
+const TWILIGHT_MID_COLOR: [number, number, number] = [0.52, 0.15, 0.46];
+const TWILIGHT_ZENITH_COLOR: [number, number, number] = [0.44, 0.16, 0.5];
+const AMBER_COLOR: [number, number, number] = [0.95, 0.27, 0.05];
+
+/**
+ * Where the hue turns, in radians of elevation: rose → purple → violet.
+ */
+const TWILIGHT_LOW = 0.1;
+const TWILIGHT_MID = 0.45;
+const TWILIGHT_HIGH = 1.1;
+
 /** The cloud volumes: the base one over a 2.048 km tile, the detail one over 512 m. */
 const BASE_TEXELS = 256;
 const DETAIL_TEXELS = 64;
@@ -84,6 +119,16 @@ export interface SkyOptions {
   debugMode?: number;
   /** Use the Bevy-side erosion model instead of the Nubis one. */
   classic?: boolean;
+  /**
+   * How much of the hand-picked dusk grade the sky takes, 0..1.
+   *
+   * The grade is an art layer on top of the scattering model: it replaces the
+   * hue the model produced with a dusk's hue and keeps the model's luminance.
+   * At 0 the sky is exactly what the atmosphere computes, which is the
+   * physically honest answer; at 1 it is entirely the art layer. The default
+   * is 0 — the physics is the base and the grade is only a correction.
+   */
+  grade?: number;
   /** Weight of the history in the temporal resolve, 0 disables it. */
   temporalBlend?: number;
   /**
@@ -165,6 +210,7 @@ export class SkyRenderer {
       debugMode: options.debugMode ?? 0,
       classic: options.classic ?? true,
       temporalBlend: options.temporalBlend ?? 0.5,
+      grade: options.grade ?? 0,
     };
     this.onEnvironment = options.onEnvironment;
 
@@ -265,7 +311,26 @@ export class SkyRenderer {
       uniforms: {
         uSkyLut: { value: this.skyLutRT.texture },
         uMsSource: { value: new THREE.Vector3(0.05, 0.07, 0.1) },
-        uGain: { value: 1.6 },
+        // The second scattering order's gain.
+        //
+        // The approximation is isotropic: the sky's own average radiance
+        // lights the air a second time, weighted by the Rayleigh
+        // coefficient. What it leaves out is the phase function's integral
+        // (4*pi for an isotropic phase) and the fact that `uMsSource` is an
+        // irradiance rather than a radiance (a factor of pi). The gain puts
+        // those back — it is what the blue upper sky is made of, since above
+        // the earth's shadow ceiling there is no direct sunlight left to
+        // scatter.
+        uGain: { value: 10.0 },
+        uSunDir: { value: this.sunDir },
+        uTwilightColor: { value: new THREE.Vector3(...TWILIGHT_COLOR) },
+        uTwilightMidColor: { value: new THREE.Vector3(...TWILIGHT_MID_COLOR) },
+        uTwilightZenithColor: { value: new THREE.Vector3(...TWILIGHT_ZENITH_COLOR) },
+        uAmberColor: { value: new THREE.Vector3(...AMBER_COLOR) },
+        uTwilightLow: { value: TWILIGHT_LOW },
+        uTwilightMid: { value: TWILIGHT_MID },
+        uTwilightHigh: { value: TWILIGHT_HIGH },
+        uGrade: { value: this.options.grade },
       },
       depthTest: false,
       depthWrite: false,

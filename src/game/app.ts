@@ -125,7 +125,11 @@ export class Game {
       lightSteps: quality.lightSteps,
       marchScale: quality.marchScale,
       cover: 0.5,
-      exposure: 1.0,
+      // The ozone layer eats a good part of the green out of the sunlight on
+      // its long way in, so the physical sky comes out darker than the
+      // scattering-only one did. The exposure puts the brightness back where
+      // the street was tuned for.
+      exposure: 1.5,
       // The environment is rebaked on a cover change, and the rebake hands
       // back a new texture; the scene has to follow it or the light stays
       // frozen at the previous bake.
@@ -139,7 +143,19 @@ export class Game {
     // once it is baked, so the hemisphere light only carries the ground
     // bounce.
     this.scene.add(new THREE.HemisphereLight(0x8ea4d8, 0x2a1c12, 0.5));
-    const sun = new THREE.DirectionalLight(0xffb070, 2.6);
+    // The sun sits 2.6 degrees above the horizon, so it is a grazing light:
+    // it reaches the street almost sideways (N.L on the ground is sin 2.6
+    // degrees) and only the facades that face it get the beam. A strong key
+    // there turned those facades into a lit brown wash and the skyline
+    // stopped reading as a silhouette, so the beam is kept low: the walls
+    // keep a warm edge and the buildings stay a dark mass.
+    //
+    // It is lower than it used to be (1.2) because the sky's own light got
+    // stronger when the scattering was integrated properly: with the ozone
+    // layer in the atmosphere the dusk sky is a real source now, and a 1.2
+    // beam on top of it put the lit facade at 15% of the sky instead of the
+    // 13% the silhouette wants.
+    const sun = new THREE.DirectionalLight(0xffb070, 0.6);
     sun.position.copy(this.sky.sunDirection).multiplyScalar(5000);
     this.scene.add(sun);
 

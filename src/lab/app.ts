@@ -62,6 +62,7 @@ export class SkyLab {
       debugMode: options.debugMode ?? 0,
       classic: options.classic ?? true,
       temporalBlend: options.temporalBlend ?? 0.5,
+      grade: options.grade ?? 0,
     };
     this.hud = hud;
     this.pitch0 = options.pitch ?? (38 * Math.PI) / 180;

@@ -220,9 +220,15 @@ float cloudSigma(vec2 xz, float h, float detail, out float f) {
   float density = densityFrom(f, shape, lf, hf, w, b4.g, d);
   // Cloud-side erosion: the detail noise eats the edges, which is what makes
   // a silhouette frayed instead of smooth.
-  if (detail > 0.0 && density > 0.0) {
+  //
+  // The erosion fades out with `detail`, the weight of the detail noise the
+  // step can resolve. `detail` runs out where the step grows past
+  // DETAIL_TILE/4, and the step grows with the ray's elevation, so switching
+  // the erosion off there instead of fading it would draw a ring around the
+  // sky: the cloud above the ring would be denser than the cloud below it.
+  if (density > 0.0) {
     float wispy = mix(rawHf, 1.0 - rawHf, clamp(10.0 * f, 0.0, 1.0));
-    float lo = uErosion * wispy;
+    float lo = uErosion * wispy * detail;
     density = clamp((density - lo) / (1.0 - max(lo, 1e-4)), 0.0, 1.0);
   }
   return uSigma * density;

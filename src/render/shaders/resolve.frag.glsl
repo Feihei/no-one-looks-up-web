@@ -30,6 +30,8 @@ uniform int uDebug;
 const float SUN_RADIUS = 0.00465;
 const float MAX_SUN_ALTITUDE = 8000.0;
 
+const vec3 LUMA = vec3(0.2126, 0.7152, 0.0722);
+
 vec3 sunColorAt(float altitude) {
   vec3 tr = texture(uSunLut, vec2(clamp(altitude / MAX_SUN_ALTITUDE, 0.0, 1.0), 0.5)).rgb;
   return tr * SUN_SCALE * uSunIntensity;
@@ -60,6 +62,30 @@ vec3 aces(vec3 x) {
   const float d = 0.59;
   const float e = 0.14;
   return clamp((x * (a * x + b)) / (x * (c * x + d) + e), 0.0, 1.0);
+}
+
+// The tonemap keeps the hue.
+//
+// A per-channel curve spends the shoulder unevenly: a bright orange goes in
+// as (1.26, 0.48, 0.11) -- a hue of 23 degrees -- and comes out as
+// (0.88, 0.70, 0.15), a hue of 46 degrees. The red saturates against the
+// shoulder while the green still has room to rise, and the colour slides to
+// yellow. That is the whole dusk grade undone at exactly the place it
+// matters most: the glare around the sun.
+//
+// So the peak channel carries the hue and the other two keep their ratio to
+// it. The result is then scaled back to the luminance the per-channel curve
+// would have given, so the grade changes the colour and not the exposure:
+// the walls keep their measured brightness against the sky, and only the
+// over-exposed core of the glare loses some of it to the clip.
+vec3 tonemap(vec3 x) {
+  vec3 perChannel = aces(x);
+  float peak = max(x.r, max(x.g, x.b));
+  if (peak < 1e-6) return perChannel;
+  vec3 kept = (x / peak) * aces(vec3(peak)).r;
+  float want = dot(perChannel, LUMA);
+  float have = dot(kept, LUMA);
+  return clamp(kept * (want / max(have, 1e-6)), 0.0, 1.0);
 }
 
 void main() {
@@ -103,5 +129,5 @@ void main() {
   color *= uExposure;
   // The tonemap works on linear radiance; the sRGB encode happens in the
   // blit, after the temporal resolve.
-  fragColor = vec4(aces(color), 1.0);
+  fragColor = vec4(tonemap(color), 1.0);
 }
