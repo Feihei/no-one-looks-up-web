@@ -115,7 +115,10 @@ const ROOF_HUE: Record<FacadeStyle, [number, number, number]> = {
 /** How bright each style's roof is against the shared dark base. */
 const ROOF_LEVEL: Record<FacadeStyle, number> = {
   old_city: 1.0,
-  apartment: 1.35,
+  // The apartment slab keeps the lightest roof, but it has to stay under its
+  // own wall: the wall tint came down when the facades went dusk-dark, and
+  // the roof follows it down.
+  apartment: 1.2,
   factory: 0.72,
   urban_village: 0.95,
 };

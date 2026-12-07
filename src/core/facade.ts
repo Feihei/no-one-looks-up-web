@@ -37,13 +37,48 @@ const STYLE_OF_BLOCK: Partial<Record<BlockType, FacadeStyle>> = {
  * It lives here, not in the texture module, because the roof tints are
  * measured against it: a roof as bright as its wall would merge the two and
  * the building would lose its top (`src/core/roof.ts`).
+ *
+ * # The walls are dusk-dark on purpose
+ *
+ * These are *reflectances*, and the dusk sky is the only light that reaches
+ * them, so the number decides how much of the building survives as a shape
+ * against the sky. The first pass used mid-brown values (0.34 / 0.25 / 0.18
+ * for the old city), which is what a wall looks like in daylight: under the
+ * golden-hour key the facades came out as a lit brown wash and the skyline
+ * stopped reading as a silhouette.
+ *
+ * The palette now keeps about 57% of the reflectance it had, so the
+ * buildings stay a dark mass and the *lit windows* carry the brightness --
+ * that is the whole point of the dusk look. The tints also lost some of their
+ * saturation: the wall's own colour multiplied with the warm key light gave
+ * a double-saturated brown, and a neutral-ish wall lets the light alone
+ * decide the hue.
  */
 export const WALL_TINT: Record<FacadeStyle, [number, number, number]> = {
-  old_city: [0.34, 0.25, 0.18],
-  urban_village: [0.38, 0.33, 0.26],
-  apartment: [0.27, 0.27, 0.31],
-  factory: [0.23, 0.18, 0.17],
+  old_city: [0.25, 0.19, 0.145],
+  urban_village: [0.28, 0.25, 0.21],
+  apartment: [0.2, 0.2, 0.225],
+  factory: [0.17, 0.14, 0.135],
 };
+
+/**
+ * The dark glass of an unlit window, in sRGB.
+ *
+ * It has to stay well below the wall: an unlit window is a hole in the
+ * facade, and if the glass were brighter than the wall it would read as a
+ * lit one.
+ */
+export const GLASS_TINT: [number, number, number] = [0.04, 0.05, 0.08];
+
+/** The warm light of a lit window, in sRGB. */
+export const LIT_TINT: [number, number, number] = [0.95, 0.72, 0.38];
+
+/**
+ * The albedo of a lit pane, a dimmed `LIT_TINT`: the pane's glow is carried
+ * by the emissive map, so the albedo only keeps the pane from reading as a
+ * hole.
+ */
+export const LIT_ALBEDO_TINT: [number, number, number] = [0.32, 0.25, 0.15];
 
 const DIMS: Record<FacadeStyle, FacadeDims> = {
   // 2.0 m bays: a 0.9 m casement with a 1.1 m pier, the rhythm of a shophouse

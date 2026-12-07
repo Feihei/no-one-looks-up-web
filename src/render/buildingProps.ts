@@ -8,9 +8,14 @@
  *
  * The colours come from the Rust prop materials: a muted fixture grey, the
  * rust that worn buildings earn, a brick brown for the chimneys and two
- * canvas colours for the awnings. The AC condenser is the one light note --
- * dimmed from the Rust value, because this build's walls are a silhouette at
- * dusk and a wall of bright boxes would break them.
+ * canvas colours for the awnings.
+ *
+ * They are **linear reflectances**, and they are scaled down with the walls:
+ * the Rust values are daylight albedos, and a condenser at 0.42 linear is
+ * brighter than this build's wall (0.05), so once the facades went dusk-dark
+ * the props would have been the brightest thing on the building -- white
+ * boxes floating on a silhouette. Every fixture now sits just above its own
+ * wall: enough to be recognised, not enough to break the mass.
  */
 
 import * as THREE from 'three';
@@ -25,17 +30,17 @@ import { BlockType } from '../core/layoutGraph';
 import { FixtureMesh } from './fixtureMesh';
 
 /** The dark fixture metal. */
-const FIXTURE_DARK: [number, number, number] = [0.28, 0.29, 0.31];
+const FIXTURE_DARK: [number, number, number] = [0.032, 0.034, 0.038];
 /** The rust a worn building earns. */
-const FIXTURE_RUSTED: [number, number, number] = [0.36, 0.21, 0.12];
-/** A condenser housing: light, but dimmed from the Rust value for the dusk. */
-const FIXTURE_AC: [number, number, number] = [0.42, 0.41, 0.38];
+const FIXTURE_RUSTED: [number, number, number] = [0.07, 0.04, 0.022];
+/** A condenser housing: the lightest note on the facade, dimmed for the dusk. */
+const FIXTURE_AC: [number, number, number] = [0.078, 0.076, 0.07];
 /** The brick of a chimney. */
-const FIXTURE_BRICK: [number, number, number] = [0.38, 0.22, 0.16];
+const FIXTURE_BRICK: [number, number, number] = [0.066, 0.036, 0.026];
 /** The two awning canvases: a faded red and a faded green. */
 const AWNING_CANVAS: readonly (readonly [number, number, number])[] = [
-  [0.48, 0.22, 0.18],
-  [0.30, 0.38, 0.28],
+  [0.09, 0.038, 0.03],
+  [0.052, 0.068, 0.048],
 ];
 
 /** The 雨棚: a tilted canvas over a shopfront bay. */

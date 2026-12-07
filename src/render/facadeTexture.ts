@@ -14,7 +14,13 @@
 
 import * as THREE from 'three';
 
-import { type FacadeStyle, WALL_TINT } from '../core/facade';
+import {
+  GLASS_TINT,
+  LIT_ALBEDO_TINT,
+  LIT_TINT,
+  type FacadeStyle,
+  WALL_TINT,
+} from '../core/facade';
 
 /** Bays per texture tile. */
 export const BAYS_PER_TILE = 4;
@@ -54,14 +60,14 @@ const WINDOWS: Record<FacadeStyle, WindowSpec> = {
 const WALL = WALL_TINT;
 
 /** The dark glass of an unlit window, in sRGB. */
-const GLASS: [number, number, number] = [0.04, 0.05, 0.08];
+const GLASS = GLASS_TINT;
 /** The warm light of a lit window, in sRGB. */
-const LIT: [number, number, number] = [0.95, 0.72, 0.38];
+const LIT = LIT_TINT;
 /**
  * The albedo of a lit pane, a dimmed LIT: the pane's glow is carried by the
  * emissive map, so the albedo only keeps the pane from reading as a hole.
  */
-const LIT_ALBEDO: [number, number, number] = [0.32, 0.25, 0.15];
+const LIT_ALBEDO = LIT_ALBEDO_TINT;
 
 /** A small deterministic hash, so the same style always looks the same. */
 function hash2(x: number, y: number): number {
