@@ -44,6 +44,7 @@ import {
 } from './layoutGraph';
 import { type Vec2, add, dot, lengthSquared, mul, normalize, sub } from './math';
 import { Rng } from './rng';
+import { subdivideBlocks } from './subdivision';
 import { WorldGrid } from './worldGrid';
 
 /** Block id used for cells that belong to no block: the scenery band. */
@@ -874,7 +875,10 @@ function flankingBlocks(
  *
  * Runs in well under a second (pure CPU over a 16x16 grid, no mesh data).
  */
-export function generateWorld(seed: number): { grid: WorldGrid; graph: LayoutGraph } {
+export function generateWorld(
+  seed: number,
+  options?: { lanes?: boolean },
+): { grid: WorldGrid; graph: LayoutGraph } {
   const rng = new Rng(seed);
   // The arterial cross is the first tier-0 decision, drawn before anything
   // else so the rest of the stream stays deterministic behind it.
@@ -897,6 +901,12 @@ export function generateWorld(seed: number): { grid: WorldGrid; graph: LayoutGra
     (STREET_WIDTH_MIN + STREET_WIDTH_MAX) * 0.5,
   );
   associateEdgesWithBlocks(graph, unitEdges, grid, nodes);
+  // ADR-0008 tier-1 pass: lanes and sub-blocks inside built blocks. Runs on
+  // its own RNG so every tier-0 decision above stays bit-exact, and AFTER
+  // edge association so lane mouths can find their street edges.
+  // `lanes: false` skips it, which is how the tests prove the pass only
+  // ADDS to the tier-0 skeleton.
+  if (options?.lanes !== false) subdivideBlocks(graph, seed);
   grid.nodePositions = nodes;
   return { grid, graph };
 }

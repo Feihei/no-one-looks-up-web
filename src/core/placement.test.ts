@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { CollisionIndex } from './collision';
 import { GRID_CELLS } from './constants';
-import { convexHull, distPointToSegment } from './geometry';
+import { convexHull, distPointToSegment, pointInPolygon } from './geometry';
 import { BlockType } from './layoutGraph';
 import { buildingParams, buildingFootprint, planBuildings, planTrees } from './placement';
 import { arterialCross, generateWorld, streetUnitEdges } from './pathNetwork';
@@ -287,6 +287,130 @@ describe('placement', () => {
         }
       }
     }
+    // The world carries many more buildings since ADR-0008 (the lane plots),
+    // so the quadratic scan needs more room than the default timeout.
+  }, 120000);
+});
+
+describe('the rows of a subdivided plot', () => {
+  /** One open side of a plot: a lane frontage or a stretch of the block outline. */
+  interface Face {
+    mid: { x: number; y: number };
+    dir: { x: number; y: number };
+    inward: { x: number; y: number };
+  }
+
+  /** The open sides of a plot, with their inward normals. */
+  function openFaces(
+    block: { polygon: readonly { x: number; y: number }[] },
+    child: {
+      polygon: readonly { x: number; y: number }[];
+      frontages: readonly { a: { x: number; y: number }; b: { x: number; y: number } }[];
+    },
+  ): Face[] {
+    const out: Face[] = [];
+    const n = child.polygon.length;
+    const m = block.polygon.length;
+    const centre = {
+      x: child.polygon.reduce((s, p) => s + p.x, 0) / n,
+      y: child.polygon.reduce((s, p) => s + p.y, 0) / n,
+    };
+    for (let i = 0; i < n; i++) {
+      const a = child.polygon[i];
+      const b = child.polygon[(i + 1) % n];
+      const len = Math.hypot(b.x - a.x, b.y - a.y);
+      if (len < 3) continue;
+      const mid = { x: (a.x + b.x) * 0.5, y: (a.y + b.y) * 0.5 };
+      const isLane = child.frontages.some(
+        (f) => distPointToSegment(mid, f.a, f.b) < 0.05,
+      );
+      const onOutline = block.polygon.some(
+        (p, j) => distPointToSegment(mid, p, block.polygon[(j + 1) % m]) < 0.05,
+      );
+      if (!isLane && !onOutline) continue;
+      const dir = { x: (b.x - a.x) / len, y: (b.y - a.y) / len };
+      let inward = { x: -dir.y, y: dir.x };
+      if (inward.x * (centre.x - mid.x) + inward.y * (centre.y - mid.y) < 0) {
+        inward = { x: -inward.x, y: -inward.y };
+      }
+      out.push({ mid, dir, inward });
+    }
+    return out;
+  }
+
+  /** How deep the lot is along `dir` (m). */
+  function extentAlong(
+    polygon: readonly { x: number; y: number }[],
+    dir: { x: number; y: number },
+  ): number {
+    let lo = Infinity;
+    let hi = -Infinity;
+    for (const p of polygon) {
+      const d = dir.x * p.x + dir.y * p.y;
+      lo = Math.min(lo, d);
+      hi = Math.max(hi, d);
+    }
+    return Math.max(0, hi - lo);
+  }
+
+  it('lets two facing rows meet instead of leaving a bare strip', () => {
+    // Two open faces that look at each other (a lane and the street on the
+    // other side, or the two lanes of a lane-to-lane plot) share the lot's
+    // depth. Each row may use half of it, and the two must MEET on the
+    // centre line: the Rust build lets them grow into each other, and here
+    // the loser used to be dropped whole, which left every lane with a bare
+    // strip down its middle.
+    let checked = 0;
+    for (const seed of SEEDS) {
+      const { graph } = generateWorld(seed);
+      const buildings = planBuildings(graph, seed);
+      for (const block of graph.blocks) {
+        if (block.children.length === 0) continue;
+        for (const child of block.children) {
+          const faces = openFaces(block, child);
+          // A lot with exactly two open sides is the canonical case: one row
+          // on each side, and they share the depth between them.
+          if (faces.length !== 2) continue;
+          for (let i = 0; i < faces.length; i++) {
+            for (let j = i + 1; j < faces.length; j++) {
+              const a = faces[i];
+              const b = faces[j];
+              if (a.inward.x * b.inward.x + a.inward.y * b.inward.y > -0.5) continue;
+              // The depth each house of the two rows covers, measured along
+              // the lot's depth axis. A house of a row runs its length along
+              // the face, so its depth axis IS the face's normal.
+              const spans: [number, number][] = [];
+              for (const h of buildings) {
+                if (!pointInPolygon({ x: h.x, y: h.z }, child.polygon)) continue;
+                const hx = Math.cos(h.yaw);
+                const hz = Math.sin(h.yaw);
+                if (Math.abs(hx * a.dir.x + hz * a.dir.y) < 0.9) continue;
+                const c = (h.x - a.mid.x) * a.inward.x + (h.z - a.mid.y) * a.inward.y;
+                spans.push([c - h.depth * 0.5, c + h.depth * 0.5]);
+              }
+              if (spans.length === 0) continue; // the lot never got built
+              spans.sort((p, q) => p[0] - q[0]);
+              // The widest stretch of the lot's depth that no house covers.
+              const lotDepth = extentAlong(child.polygon, a.inward);
+              let cursor = 0;
+              let bare = 0;
+              for (const [lo, hi] of spans) {
+                if (lo > cursor) bare = Math.max(bare, lo - cursor);
+                cursor = Math.max(cursor, hi);
+              }
+              bare = Math.max(bare, lotDepth - cursor);
+              // The two rows meet: what is left between them is at most a
+              // shed's width, not a courtyard.
+              expect(bare).toBeLessThan(2.5);
+              expect(bare).toBeLessThan(lotDepth * 0.3);
+              checked += 1;
+            }
+          }
+        }
+      }
+    }
+    // The assertion must actually run on a decent number of lots.
+    expect(checked).toBeGreaterThan(20);
   });
 });
 

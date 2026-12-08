@@ -125,7 +125,7 @@ Bevy 端的街道净空判据是"走廊参考问题"：一条单位边的宽度�
 | 云影 | 街上没有云的影子 | **不补**：Bevy 端的云管线同样没有 shadow map（`src/plugins/clouds/gpu.rs` 明写 "no shadow map"），Web 端不发明 Bevy 端没有的特性 |
 | 移动端画质档 | 目前只有桌面档 | **已补**：`src/game/quality.ts` 的 low/medium/high 三档（march 步数 20/32/48、光照采样 4/5/6、march 分辨率 0.34/0.42/0.5、像素比上限 1/1.25/1.5、叶簇卡片数 2/4/6）。桌面 30–40 fps，low 档 60 fps |
 | 触摸操作 | 只能键盘 + 鼠标 | **已补**：左半屏虚拟摇杆（走/转）+ 右半屏拖拽抬头 + 右下角速度按钮（Q/E）+ 陀螺仪抬头（`src/game/gyro.ts`） |
-| 未移植的 Rust 模块 | 两级路网（`subdivision.rs`）的**街区内细分放置**、跨街棚架（`overhead.rs`） | 待办；`layout_graph.rs` 的两级数据结构（`SubBlock` / `SubFrontage` / `NodeKind.LaneMouth` / `EdgeKind.Lane`）已在 `src/core/layoutGraph.ts` 里，但子地块上的建筑还没排 |
+| 未移植的 Rust 模块 | 跨街棚架（`overhead.rs`） | 待办；两级路网（`subdivision.rs`）已移植：`src/core/subdivision.ts` 切巷道 + 巷口节点 + 子地块，`src/core/placement.ts` 按子地块排房 |
 
 ### 移植状态（2026-11-23）
 
@@ -145,7 +145,8 @@ Bevy 端的街道净空判据是"走廊参考问题"：一条单位边的宽度�
 | `props.rs`（杆/灯臂/电线） | `src/core/props.ts` + `src/render/props.ts` | 移植（杆线是 (seed, edge, side) 的纯函数；灯头有绘制距离 60m） |
 | `tree_shape.rs` | `src/core/treeShape.ts` | 移植（生长预算 → 两趟成形 → 树冠削平与稀疏化，8 个 vitest） |
 | `tree_mesh.rs` | `src/render/trees.ts` | **不按原样移植**：Web 端不加载 glTF，自己把骨架烘成 instanced 几何 |
-| `subdivision.rs` / `overhead.rs` | `src/core/layoutGraph.ts`（数据结构部分） | **未移植**（两级路网的建筑放置、跨街棚架） |
+| `subdivision.rs` | `src/core/subdivision.ts` + `src/core/placement.ts`（子地块排房） | 移植（巷道 + 巷口 T 形节点 + 子地块；独立 RNG 流，tier-0 逐位不变；10 个 vitest） |
+| `overhead.rs` | — | **未移植**（跨街棚架：跨街电线、防护棚） |
 | 天空与云 | `src/render/sky.ts` | 从实验室抽出，游戏与实验室共用同一条管线 |
 | 立面 / 屋顶 / 树网格 | `src/render/facadeTexture.ts` / `src/render/city.ts` / `src/render/trees.ts` | 程序化 canvas 立面贴图 + 合并几何 + instanced 树（非 glTF） |
 

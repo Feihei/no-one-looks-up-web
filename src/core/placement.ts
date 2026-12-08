@@ -15,7 +15,16 @@
  */
 
 import { convexHull, distPointToSegment, pointInPolygon } from './geometry';
-import { BlockType, type LayoutBlock, type LayoutGraph, type Vec2Like } from './layoutGraph';
+import { facadeDims, facadeStyleOf } from './facade';
+import {
+  BlockType,
+  EdgeKind,
+  type LayoutBlock,
+  type LayoutGraph,
+  type SubBlock,
+  type Vec2Like,
+} from './layoutGraph';
+import { type Vec2, dot, mul, normalize, sub } from './math';
 import { mixSeed, Rng } from './rng';
 import { TREE_SIZES } from './treeShape';
 
@@ -624,14 +633,441 @@ function placeForestTrees(
   return trees;
 }
 
+/** Smallest facade length/depth tried before giving up on a frontage (m). */
+const MIN_FACADE = 3.0;
+
+/**
+ * The slack a lot row keeps from the lot's own side edges (m).
+ *
+ * A lot needs this hair of slack: the containment test cannot tell "flush"
+ * from "crossing", so a row that ended exactly on the lot's edge would
+ * reject itself. At walking scale it is invisible and far below the 0.25 m
+ * drainage setback the walls already keep.
+ */
+const ROW_CLEARANCE = 0.08;
+
+/**
+ * The shallowest house a plot row may place (m).
+ *
+ * A row that cannot hold one of these is not a row: the lot's depth is
+ * better left as a courtyard than filled with a sliver of a wall.
+ */
+const MIN_ROW_DEPTH = 2.0;
+
+/**
+ * The shallowest band a FACING pair may close the gap with (m).
+ *
+ * Two rows that meet in the middle of a lot divide it into halves, and half
+ * of a lot rarely comes out at a whole table depth: a 14 m lot splits into
+ * two 7 m halves, a 4-6 m house leaves 1-3 m over. A row that stopped there
+ * left a bare strip down the middle of every lane, so the last band of a
+ * facing row is allowed to be a shallow shed instead.
+ */
+const MIN_SHED_DEPTH = 1.2;
+
+/** How many back-to-back rows one plot may hold (ADR-0008's 房排). */
+const MAX_PLOT_BANDS = 8;
+
+/** One open side of a plot. */
+interface OpenFace {
+  a: Vec2;
+  b: Vec2;
+  /** The face lies on the parent block's outline, so it looks at a street. */
+  onStreet: boolean;
+}
+
+/**
+ * The open sides of a plot, as segments in plot order.
+ *
+ * An "open side" is either a lane frontage or a stretch of the plot's
+ * boundary that lies on the block outline (that is where the plot meets a
+ * tier-0 street). Sides shared with a NEIGHBOUR plot are not open: they take
+ * the party wall of whatever faces them.
+ */
+function openFaces(block: LayoutBlock, child: SubBlock): OpenFace[] {
+  const n = child.polygon.length;
+  const m = block.polygon.length;
+  if (n < 3 || m < 3) return [];
+  const out: OpenFace[] = [];
+  for (let i = 0; i < n; i++) {
+    const a = child.polygon[i];
+    const b = child.polygon[(i + 1) % n];
+    if (Math.hypot(b.x - a.x, b.y - a.y) < MIN_FACADE) continue;
+    const mid = { x: (a.x + b.x) * 0.5, y: (a.y + b.y) * 0.5 };
+    // Lane side?
+    const isLane = child.frontages.some(
+      (f) => distPointToSegment(mid, f.a, f.b) < 0.05,
+    );
+    // Street side? (lies on the parent block's outline)
+    let onStreet = false;
+    for (let j = 0; j < m && !onStreet; j++) {
+      if (distPointToSegment(mid, block.polygon[j], block.polygon[(j + 1) % m]) < 0.05) {
+        onStreet = true;
+      }
+    }
+    if (isLane || onStreet) out.push({ a, b, onStreet });
+  }
+  // A plot cut by the lane-less fallback grid has neither a lane frontage nor
+  // a reachable street side, yet it must still be built up. Fall back to its
+  // own longest edge as the building line: the row then faces the
+  // neighbouring plot across the strip, which is exactly the row-and-gap
+  // rhythm the fallback grid was cut for.
+  if (out.length === 0) {
+    let bestIndex = 0;
+    let bestLength = 0;
+    for (let i = 0; i < n; i++) {
+      const p = child.polygon[i];
+      const q = child.polygon[(i + 1) % n];
+      const len = Math.hypot(q.x - p.x, q.y - p.y);
+      if (len > bestLength) {
+        bestLength = len;
+        bestIndex = i;
+      }
+    }
+    if (bestLength >= MIN_FACADE) {
+      out.push({
+        a: child.polygon[bestIndex],
+        b: child.polygon[(bestIndex + 1) % n],
+        onStreet: false,
+      });
+    }
+  }
+  return out;
+}
+
+/**
+ * The count and the length of one house in a tiled row.
+ *
+ * The count is the nearest whole number of houses that averages `target`
+ * metres of frontage, and the returned length is the exact tile width so the
+ * last house closes the lot. `bay` snaps the count to whole facade bays when
+ * the tile is still wide enough, keeping every window the same physical size.
+ */
+function tiledRow(
+  frontage: number,
+  target: number,
+  bay: number | null,
+  spacing: number,
+): [number, number] {
+  const pitch = Math.max(target + spacing, 0.5);
+  const raw = Math.max(1, Math.round((frontage + spacing) / pitch));
+  if (bay && bay > 0) {
+    // Whole BAYS per house: the facade shader derives `u` from the building's
+    // own size, so a 6.07 m frontage on a 2 m bay cuts the last window in
+    // half. Taking the largest whole-bay length that still fits the lot keeps
+    // every window physically identical, and the tiny leftover is absorbed by
+    // the row's own clearance.
+    const baysTotal = Math.max(1, Math.floor(frontage / bay));
+    const baysPerHouse = Math.max(1, Math.round(baysTotal / raw));
+    const count = Math.max(1, Math.floor(baysTotal / baysPerHouse));
+    return [count, baysPerHouse * bay];
+  }
+  const length = Math.max(0.5, (frontage - spacing * (raw - 1)) / raw);
+  return [raw, length];
+}
+
+/** The extent of a polygon along `dir` (m): how deep the lot is that way. */
+function extentAlong(polygon: readonly Vec2Like[], dir: Vec2): number {
+  let lo = Infinity;
+  let hi = -Infinity;
+  for (const p of polygon) {
+    const d = dir.x * p.x + dir.y * p.y;
+    lo = Math.min(lo, d);
+    hi = Math.max(hi, d);
+  }
+  return Math.max(0, hi - lo);
+}
+
+/** One street corridor: a centerline segment and the half width that must stay clear. */
+interface Corridor {
+  a: Vec2;
+  b: Vec2;
+  half: number;
+  minX: number;
+  maxX: number;
+  minY: number;
+  maxY: number;
+}
+
+/**
+ * Every corridor a building must stay clear of: the tier-0 streets (the block
+ * perimeters carry the street centrelines) and the tier-1 lanes.
+ *
+ * The tier-0 half width is the block's own inset on that side, which is the
+ * shared corridor's half width: two blocks facing each other share the
+ * centerline and each insets by half the seam.
+ */
+function corridorsOf(graph: LayoutGraph): Corridor[] {
+  const out: Corridor[] = [];
+  for (const block of graph.blocks) {
+    const n = block.perimeter.length;
+    for (let i = 0; i < n; i++) {
+      const a = block.perimeter[i];
+      const b = block.perimeter[(i + 1) % n];
+      const half = block.edgeInsets[i] ?? block.streetWidth * 0.5;
+      out.push({
+        a,
+        b,
+        half,
+        minX: Math.min(a.x, b.x),
+        maxX: Math.max(a.x, b.x),
+        minY: Math.min(a.y, b.y),
+        maxY: Math.max(a.y, b.y),
+      });
+    }
+  }
+  for (const edge of graph.edges) {
+    if (edge.kind !== EdgeKind.Lane) continue;
+    const a = graph.nodes[edge.from].pos;
+    const b = graph.nodes[edge.to].pos;
+    out.push({
+      a,
+      b,
+      half: edge.width * 0.5,
+      minX: Math.min(a.x, b.x),
+      maxX: Math.max(a.x, b.x),
+      minY: Math.min(a.y, b.y),
+      maxY: Math.max(a.y, b.y),
+    });
+  }
+  return out;
+}
+
+/**
+ * Whether a footprint keeps clear of every corridor.
+ *
+ * EVERY corridor is checked, lanes included: a lane is negative space a
+ * building must not occupy either. A plot row still clears its own lane
+ * because it stands `setback` behind the lane edge.
+ */
+function clearsCorridors(
+  corners: readonly Vec2[],
+  corridors: readonly Corridor[],
+  slack: number,
+): boolean {
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const p of corners) {
+    minX = Math.min(minX, p.x);
+    minY = Math.min(minY, p.y);
+    maxX = Math.max(maxX, p.x);
+    maxY = Math.max(maxY, p.y);
+  }
+  for (const corridor of corridors) {
+    if (
+      maxX < corridor.minX - corridor.half ||
+      minX > corridor.maxX + corridor.half ||
+      maxY < corridor.minY - corridor.half ||
+      minY > corridor.maxY + corridor.half
+    ) {
+      continue;
+    }
+    for (const corner of corners) {
+      if (distPointToSegment(corner, corridor.a, corridor.b) < corridor.half + slack) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+/**
+ * Places the buildings of one subdivided block, plot by plot (ADR-0008).
+ *
+ * Each plot is one lot; its OPEN faces (a lane edge, or a stretch of the
+ * block outline that faces a street) each get a row of houses, and a lot
+ * open on two opposite sides splits its depth between them. That is the same
+ * "one row per open face" rule the whole-block pass uses, applied to the
+ * smaller polygon — so a lane and a street both end up lined, and the lot's
+ * middle is filled by the two rows meeting.
+ */
+function placePlotBuildings(
+  block: LayoutBlock,
+  rng: Rng,
+  corridors: readonly Corridor[],
+): PlacedBuilding[] {
+  const params = buildingParams(block.kind);
+  if (!params) return [];
+  const style = facadeStyleOf(block.kind);
+  const bay = style ? facadeDims(style).bay : null;
+  const placed: PlacedBuilding[] = [];
+  const footprints: Footprint[] = [];
+
+  for (const child of block.children) {
+    const faces = openFaces(block, child);
+    if (faces.length === 0) continue;
+    const plotCenter = {
+      x: child.polygon.reduce((s, p) => s + p.x, 0) / child.polygon.length,
+      y: child.polygon.reduce((s, p) => s + p.y, 0) / child.polygon.length,
+    };
+
+    // Each open face's row: the direction it runs in, the inward normal and
+    // the depth the lot offers along that normal.
+    const rows = faces.map((face) => {
+      const faceLen = Math.hypot(face.b.x - face.a.x, face.b.y - face.a.y);
+      const dir = normalize(sub(face.b, face.a));
+      const mid = { x: (face.a.x + face.b.x) * 0.5, y: (face.a.y + face.b.y) * 0.5 };
+      let inward = { x: -dir.y, y: dir.x };
+      if (dot(inward, sub(plotCenter, mid)) < 0) inward = mul(inward, -1);
+      return { face, faceLen, dir, mid, inward, lotDepth: extentAlong(child.polygon, inward) };
+    });
+
+    // How deep each row may grow into the lot.
+    //
+    // Two rows that face each other (a lane frontage and the street on the
+    // other side, or the two lanes of a lane-to-lane plot) SHARE the lot's
+    // depth. The Rust build lets both of them grow into it and lets the walls
+    // interpenetrate; here the walls must not overlap, so the loser used to
+    // be dropped WHOLE and every lane ended up with a bare strip down its
+    // middle. Splitting the depth instead makes the two rows MEET on the
+    // lot's centre line: wall to wall, no gap, no overlap.
+    const front = params.setback + ROW_CLEARANCE;
+    const reach = new Array<number>(rows.length).fill(-1);
+    const facing = new Array<boolean>(rows.length).fill(false);
+    for (let i = 0; i < rows.length; i++) {
+      if (reach[i] >= 0) continue;
+      // The row that faces this one, if any.
+      let partner = -1;
+      for (let j = i + 1; j < rows.length; j++) {
+        if (reach[j] >= 0) continue;
+        if (dot(rows[j].inward, rows[i].inward) < -0.5) {
+          partner = j;
+          break;
+        }
+      }
+      const lotDepth = rows[i].lotDepth;
+      if (partner < 0) {
+        // The only row along this axis: it may use the whole depth.
+        reach[i] = lotDepth - 0.02;
+        continue;
+      }
+      const shared = Math.min(lotDepth, rows[partner].lotDepth);
+      if (shared >= 2 * (front + MIN_ROW_DEPTH)) {
+        // Both rows fit: each takes half, and they meet in the middle.
+        reach[i] = shared * 0.5;
+        reach[partner] = shared * 0.5;
+        facing[i] = true;
+        facing[partner] = true;
+      } else {
+        // Too shallow for two rows: the first one takes the whole lot and
+        // the other one gets nothing (Rust's rule 4 fallback).
+        reach[i] = lotDepth - 0.02;
+        reach[partner] = -1;
+      }
+    }
+
+    for (let index = 0; index < rows.length; index++) {
+      const row = rows[index];
+      const { faceLen, dir, mid, inward } = row;
+      if (faceLen < MIN_FACADE) continue;
+      if (dir.x === 0 && dir.y === 0) continue;
+      if (reach[index] < 0) continue;
+
+      // The band loop's budget: the row's far edge lands at
+      // `ROW_CLEARANCE + budget` metres from its face.
+      const budget = Math.max(0, reach[index] - ROW_CLEARANCE) - 0.05;
+
+      // The row's frontage: the face minus the clearance at both ends.
+      const span = faceLen - 2 * ROW_CLEARANCE;
+      if (span < MIN_FACADE) continue;
+      const target = (params.length[0] + params.length[1]) * 0.5;
+      const [count, length] = tiledRow(span, target, bay, params.spacing);
+      if (count === 0 || length < MIN_FACADE) continue;
+
+      const depth = rng.range(params.depth[0], params.depth[1]);
+      const height = rng.range(params.height[0], params.height[1]);
+      const yaw = Math.atan2(dir.y, dir.x);
+
+      // Bands: a lot is filled by back-to-back rows from its frontage inward,
+      // so a 7-8 m village lot takes one and a ~20 m old-city lot two or
+      // three. The last band closes against the lot's back edge instead of
+      // leaving a bare strip. A row that faces another one may close the
+      // gap in the middle with a shallow shed: half a lot rarely comes out
+      // at a whole table depth, and the leftover was a bare strip down the
+      // middle of every lane.
+      const floor = facing[index] ? MIN_SHED_DEPTH : MIN_ROW_DEPTH;
+      let offset = params.setback;
+      for (let band = 0; band < MAX_PLOT_BANDS; band++) {
+        const remaining = budget - offset;
+        if (remaining < floor) break;
+        const bandDepth = Math.max(floor, Math.min(depth, remaining));
+        for (let i = 0; i < count; i++) {
+          const t = (i + 0.5) / count;
+          const along = (t - 0.5) * span;
+          // A plot is a tilted quad: its width shrinks with depth, so a row
+          // cut to one length for the whole frontage overhangs the lot at its
+          // narrow end and gets rejected column by column, leaving the plot
+          // empty. Each house takes the longest bay-aligned length that still
+          // fits at its own position, and the depth adapts the same way: try
+          // the band depth, then progressively shallower houses, so a lot gets
+          // built up to its back edge instead of staying empty.
+          let placedHere = false;
+          const depthFloor = Math.min(MIN_ROW_DEPTH, bandDepth);
+          for (const lengthFactor of [1, 0.75, 0.5, 0.25]) {
+            const houseLength = Math.max(bay ?? 0.5, length * lengthFactor);
+            for (const depthFactor of [1, 0.75, 0.5, 0.25]) {
+              const houseDepth = Math.max(depthFloor, bandDepth * depthFactor);
+              const across = ROW_CLEARANCE + offset + houseDepth * 0.5;
+              const x = mid.x + dir.x * along + inward.x * across;
+              const z = mid.y + dir.y * along + inward.y * across;
+              if (!footprintInsidePolygon(x, z, houseLength, houseDepth, yaw, child.polygon)) {
+                continue;
+              }
+              // The corridor rule: a building may not stand in a street or a
+              // lane. A row that runs past a lane's mouth would otherwise end
+              // up in the crossing street.
+              const corners = footprintCorners(x, z, houseLength, houseDepth, yaw);
+              if (!clearsCorridors(corners, corridors, CORRIDOR_SLACK)) continue;
+              const footprint = buildingFootprint(x, z, houseLength, houseDepth, yaw);
+              if (footprints.some((f) => overlaps(f, footprint))) continue;
+              footprints.push(footprint);
+              placed.push({
+                kind: block.kind,
+                blockId: block.id,
+                x,
+                z,
+                width: houseLength,
+                depth: houseDepth,
+                height,
+                yaw,
+              });
+              placedHere = true;
+              break;
+            }
+            if (placedHere) break;
+          }
+        }
+        offset += bandDepth;
+      }
+    }
+  }
+  return placed;
+}
+
 /** Plans every building of the world. */
 export function planBuildings(graph: LayoutGraph, seed: number): PlacedBuilding[] {
   const buildings: PlacedBuilding[] = [];
   const incidents = incidentSegments(graph);
+  const corridors = corridorsOf(graph);
   for (const block of graph.blocks) {
     if (block.isOuter) continue;
     const rng = new Rng(mixSeed(seed, block.id * 2654435761));
-    buildings.push(...placeBlockBuildings(block, rng, incidents));
+    if (block.children.length > 0) {
+      // ADR-0008: a subdivided block is built entirely by the plot pass (each
+      // plot is one lot, filled from its own open faces), so the whole-block
+      // street row would double-stack the outer strip.
+      buildings.push(
+        ...placePlotBuildings(
+          block,
+          new Rng(mixSeed(seed, block.id * 2654435761 + 0x14000)),
+          corridors,
+        ),
+      );
+    } else {
+      buildings.push(...placeBlockBuildings(block, rng, incidents));
+    }
   }
   return buildings;
 }

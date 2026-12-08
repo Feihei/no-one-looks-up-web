@@ -11,7 +11,7 @@
  * into a block is pushed back out to the curb they came from.
  */
 
-import { pointInPolygon } from './geometry';
+import { convexDecompose, pointInPolygon } from './geometry';
 import { type LayoutGraph, type Vec2Like } from './layoutGraph';
 import { CELL_SIZE, GRID_CELLS, OUTER_BAND_CELLS, STREET_WIDTH } from './constants';
 
@@ -107,7 +107,22 @@ export class CollisionIndex {
   constructor(graph: LayoutGraph) {
     this.solids = [];
     for (const block of graph.blocks) {
-      if (block.polygon.length >= 3) this.solids.push(block.polygon);
+      // ADR-0008: a subdivided block collides per PLOT, so the lanes between
+      // the plots stay walkable. Empty children = the old one-prism-per-block
+      // behaviour.
+      //
+      // Each polygon is decomposed into convex pieces: the push-out slides
+      // along one supporting edge, which is only correct for a convex
+      // shape, and a plot is only weakly convex (a mid-edge lattice node
+      // dents by its ±4 m wobble). Triangles are always convex and always
+      // inside the polygon, so the streets keep their full inset width.
+      if (block.children.length > 0) {
+        for (const child of block.children) {
+          for (const piece of convexDecompose(child.polygon)) this.solids.push(piece);
+        }
+      } else if (block.polygon.length >= 3) {
+        for (const piece of convexDecompose(block.polygon)) this.solids.push(piece);
+      }
     }
     // The ring road runs along the lattice line that separates the scenery
     // band from the first block row, so the band itself starts half a street

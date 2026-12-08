@@ -21,7 +21,8 @@ src/game/    玩法壳：输入（键鼠/触屏/陀螺仪）、画质档、主�
 | 模块 | 职责 | 关键导出 |
 | --- | --- | --- |
 | `pathNetwork.ts` | 世界生成主管线：干道十字、格点扰动、街坊单元边 → `LayoutGraph` | `generateWorld(seed)`、`spawnPoint` |
-| `placement.ts` | 在 `LayoutGraph` 的地块上摆建筑（按 BlockType 参数）与树 | `planBuildings`、`planTrees`、`PlacedBuilding` |
+| `subdivision.ts` | 两级路网（ADR-0008）：在 tier-0 之后切街区内巷道 + 巷口 T 形节点 + 子地块 | `subdivideBlocks`、`subdivisionParamsOf` |
+| `placement.ts` | 在 `LayoutGraph` 的地块上摆建筑（按 BlockType 参数）与树；细分地块按"一个开放面一排"排，相向的两排各占一半进深、在地块中线相接（不许互相穿模） | `planBuildings`、`planTrees`、`PlacedBuilding` |
 | `band.ts` | 外圈 scenery band：沿围合路一排铺面 + 巷树 + 角落树丛 | `planBand`、`BandBuilding`（带 wear/variant） |
 | `layoutGraph.ts` | 路网图：节点/边/度数，地块从图的空隙里长出来 | `LayoutGraph` |
 | `collision.ts` | 建筑多边形的推出碰撞（玩家是运动学行走） | `CollisionIndex` |
@@ -36,7 +37,7 @@ src/game/    玩法壳：输入（键鼠/触屏/陀螺仪）、画质档、主�
 
 ## 一帧的数据流
 
-1. **启动**：`generateWorld(seed)` 生成路网 → `planBuildings`/`planTrees`/`planBand`/`planStreetFurniture` 一次性规划全城 → `buildCity` 合并几何（每 style×wear 变体一个 mesh，逐楼 vertex color 染色）、`TreeField` 烘焙 12 种 (species, variant) 骨架后 instanced。
+1. **启动**：`generateWorld(seed)` 生成路网（tier-0 骨架 + 两级路网的巷道/子地块）→ `planBuildings`/`planTrees`/`planBand`/`planStreetFurniture` 一次性规划全城 → `buildCity` 合并几何（每 style×wear 变体一个 mesh，逐楼 vertex color 染色）、`TreeField` 烘焙 12 种 (species, variant) 骨架后 instanced。
 2. **每帧**：`PlayerBody.step`（输入 → 速度 → 碰撞推出）→ 相机放到 body 上 → `StreetProps.update`（灯头距离淡出）→ `SkyRenderer.render(scene, camera, dt)` 走五段离屏管线 → blit 到画布。
 
 ## 渲染管线（`src/render/sky.ts`）

@@ -184,6 +184,94 @@ export function polygonCentroid(polygon: readonly Vec2[]): Vec2 {
   return { x: x / n, y: y / n };
 }
 
+/**
+ * Splits a simple polygon into convex pieces (ear-clipping triangulation).
+ *
+ * Collision prisms assume convexity (the push-out slides along one supporting
+ * edge), and the district/plot outlines are only weakly non-convex — a
+ * mid-edge lattice node dents by its ±4 m wobble. Triangles are always convex
+ * and always inside the polygon, so both hold.
+ *
+ * Convex input passes through as one piece; a degenerate clip (collinear
+ * vertices on quantised outlines) returns the input whole as a fallback.
+ */
+export function convexDecompose(polygon: readonly Vec2[]): Vec2[][] {
+  if (polygon.length < 3) return [];
+  // Drop the duplicated closing vertex and consecutive near-duplicates: a
+  // duplicated vertex turns the simple-polygon invariant of ear clipping into
+  // a lie.
+  const ring: Vec2[] = [];
+  for (const v of polygon) {
+    const last = ring[ring.length - 1];
+    if (!last || Math.abs(last.x - v.x) > 1e-5 || Math.abs(last.y - v.y) > 1e-5) {
+      ring.push({ x: v.x, y: v.y });
+    }
+  }
+  while (ring.length > 1) {
+    const first = ring[0];
+    const last = ring[ring.length - 1];
+    if (Math.abs(first.x - last.x) > 1e-5 || Math.abs(first.y - last.y) > 1e-5) break;
+    ring.pop();
+  }
+  if (ring.length < 3) return [];
+  if (polygonIsConvex(ring)) return [ring.map((p) => ({ x: p.x, y: p.y }))];
+
+  // Ear clipping wants CCW winding.
+  const ccw = polygonArea(ring) > 0;
+  const vertices = ccw ? ring : ring.slice().reverse();
+  const out: Vec2[][] = [];
+  const index: number[] = [];
+  for (let i = 0; i < vertices.length; i++) index.push(i);
+
+  let guard = vertices.length * vertices.length + 16;
+  while (index.length > 3 && guard-- > 0) {
+    let clipped = false;
+    for (let i = 0; i < index.length; i++) {
+      const ia = index[(i + index.length - 1) % index.length];
+      const ib = index[i];
+      const ic = index[(i + 1) % index.length];
+      const a = vertices[ia];
+      const b = vertices[ib];
+      const c = vertices[ic];
+      // Convex corner?
+      if (perpDot(sub(b, a), sub(c, b)) <= 0) continue;
+      // Does it contain another vertex?
+      let contains = false;
+      for (const other of index) {
+        if (other === ia || other === ib || other === ic) continue;
+        if (
+          pointInTriangle(vertices[other], a, b, c) &&
+          // A collinear vertex on the triangle's edge is not a blocker, but a
+          // point strictly inside is.
+          Math.abs(perpDot(sub(b, a), sub(vertices[other], a))) > 1e-9
+        ) {
+          contains = true;
+          break;
+        }
+      }
+      if (contains) continue;
+      out.push([a, b, c]);
+      index.splice(i, 1);
+      clipped = true;
+      break;
+    }
+    if (!clipped) break;
+  }
+  if (index.length === 3) {
+    out.push([vertices[index[0]], vertices[index[1]], vertices[index[2]]]);
+  }
+  if (out.length === 0) return [ring.map((p) => ({ x: p.x, y: p.y }))];
+  return out;
+}
+
+/** Whether a point lies inside a triangle (CCW). */
+function pointInTriangle(p: Vec2, a: Vec2, b: Vec2, c: Vec2): boolean {
+  const d1 = perpDot(sub(b, a), sub(p, a));
+  const d2 = perpDot(sub(c, b), sub(p, b));
+  const d3 = perpDot(sub(a, c), sub(p, c));
+  return d1 >= 0 && d2 >= 0 && d3 >= 0;
+}
+
 /** Shortest distance from point `p` to the segment `a..b`. */
 export function distPointToSegment(p: Vec2, a: Vec2, b: Vec2): number {
   const ab = sub(b, a);
