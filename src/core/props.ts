@@ -154,6 +154,14 @@ export function poleSlots(
 export interface PlacedPole {
   x: number;
   z: number;
+  /**
+   * The pole's distance from the curb's midpoint, along the curb (m).
+   *
+   * The cross-street layer hangs its cables between two facing curbs, and it
+   * needs to know where along the street a pole stands -- so the offset is
+   * kept on the pole itself rather than recomputed from the frame.
+   */
+  along: number;
   /** The direction the lamp bracket reaches: out over the road. */
   yaw: number;
   /** The direction the pole-top crossarm lies: square across the street. */
@@ -221,10 +229,114 @@ function insetOf(block: LayoutBlock, edgeIndex: number): number {
 }
 
 /**
+ * One curb line of a block: the stretch of street its pole line stands on.
+ *
+ * The frame is the edge's own: `dir` runs along it, `normal` points INTO the
+ * block, and `inset` is the distance from the street's centreline to the
+ * block's curb. The cross-street layer hangs its cables on this line, so it
+ * reads the poles from here instead of recomputing them.
+ */
+export interface BlockCurb {
+  /** The block that owns the curb. */
+  block: LayoutBlock;
+  /** The block's perimeter edge index. */
+  index: number;
+  /** The edge's length (m). */
+  length: number;
+  /** The unit direction along the edge. */
+  dir: { x: number; z: number };
+  /** The unit normal pointing into the block. */
+  normal: { x: number; z: number };
+  /** The distance from the street's centreline to the block's curb (m). */
+  inset: number;
+  /** The edge's midpoint, in world XZ. */
+  mid: { x: number; z: number };
+  /** The pole slots the line was planned from. */
+  slots: PoleSlot[];
+  /** The poles standing on this curb. */
+  poles: PlacedPole[];
+}
+
+/**
+ * The curb line of one block edge, with the poles that stand on it.
+ *
+ * The pole line is a pure function of (seed, block, edge), so the overhead
+ * layer can read the poles off a curb instead of guessing where they are --
+ * a cable that does not end on a pole top is the one thing that would give
+ * the layer away.
+ */
+export function blockCurb(seed: number, block: LayoutBlock, index: number): BlockCurb {
+  const perimeter = block.perimeter;
+  const a = perimeter[index];
+  const b = perimeter[(index + 1) % perimeter.length];
+  const dx = b.x - a.x;
+  const dz = b.y - a.y;
+  const length = Math.hypot(dx, dz);
+  const inset = insetOf(block, index);
+  const midX = (a.x + b.x) * 0.5;
+  const midZ = (a.y + b.y) * 0.5;
+  // A degenerate edge (two identical lattice vertices) has no curb to stand
+  // on, so it carries no poles at all.
+  if (!(length >= 1)) {
+    return {
+      block,
+      index,
+      length: 0,
+      dir: { x: 1, z: 0 },
+      normal: { x: 0, z: 1 },
+      inset,
+      mid: { x: midX, z: midZ },
+      slots: [],
+      poles: [],
+    };
+  }
+  const ux = dx / length;
+  const uz = dz / length;
+  // The inward normal: the block side of the curb.
+  const nx = -uz;
+  const nz = ux;
+  const slots = poleSlots(seed, block.id * 64 + index, 0, length, isVillage(block));
+
+  const poles: PlacedPole[] = [];
+  for (const slot of slots) {
+    const across = inset + POLE_STANDOFF;
+    poles.push({
+      x: midX + ux * slot.along + nx * across,
+      z: midZ + uz * slot.along + nz * across,
+      along: slot.along,
+      // The bracket reaches out over the road, opposite the inward normal.
+      yaw: Math.atan2(-nz, -nx),
+      // The crossarm lies square across the street, with a small yaw of its
+      // own so a row of poles does not read as stamped copies.
+      crossarmYaw: Math.atan2(-nz, nx) + slot.crossarmJitter,
+      lamp: slot.lamp,
+      longLamp: slot.longLamp,
+      inset,
+    });
+  }
+
+  return {
+    block,
+    index,
+    length,
+    dir: { x: ux, z: uz },
+    normal: { x: nx, z: nz },
+    inset,
+    mid: { x: midX, z: midZ },
+    slots,
+    poles,
+  };
+}
+
+/**
  * Plans the pole lines, their lamps and the wire runs of the whole world.
  *
  * Every block owns the curb on its side of the street, so the pole line of a
  * street is walked twice — once per side — exactly as the Bevy build does.
+ *
+ * The poles come from [`blockCurb`], which the cross-street layer reads too:
+ * one function, one pole line, so a cable can never end on a pole top that
+ * is not there.
  */
 export function planStreetFurniture(graph: LayoutGraph, seed: number): StreetFurniture {
   const poles: PlacedPole[] = [];
@@ -234,44 +346,18 @@ export function planStreetFurniture(graph: LayoutGraph, seed: number): StreetFur
 
   for (const block of graph.blocks) {
     if (block.isOuter) continue;
-    const village = isVillage(block);
-    const perimeter = block.perimeter;
-    const count = perimeter.length;
+    const count = block.perimeter.length;
 
     for (let i = 0; i < count; i++) {
-      const a = perimeter[i];
-      const b = perimeter[(i + 1) % count];
-      const dx = b.x - a.x;
-      const dz = b.y - a.y;
-      const edgeLength = Math.hypot(dx, dz);
-      if (edgeLength < 1) continue;
-
-      const ux = dx / edgeLength;
-      const uz = dz / edgeLength;
-      // The inward normal: the block side of the curb.
-      const nx = -uz;
-      const nz = ux;
-      const inset = insetOf(block, i);
-
-      const midX = (a.x + b.x) * 0.5;
-      const midZ = (a.y + b.y) * 0.5;
-      const slots = poleSlots(seed, block.id * 64 + i, 0, edgeLength, village);
+      const curb = blockCurb(seed, block, i);
+      if (curb.length < 1) continue;
+      const nx = curb.normal.x;
+      const nz = curb.normal.z;
 
       let previous: PlacedPole | null = null;
-      for (const slot of slots) {
-        const across = inset + POLE_STANDOFF;
-        const pole: PlacedPole = {
-          x: midX + ux * slot.along + nx * across,
-          z: midZ + uz * slot.along + nz * across,
-          // The bracket reaches out over the road, opposite the inward normal.
-          yaw: Math.atan2(-nz, -nx),
-          // The crossarm lies square across the street, with a small yaw of its
-          // own so a row of poles does not read as stamped copies.
-          crossarmYaw: Math.atan2(-nz, nx) + slot.crossarmJitter,
-          lamp: slot.lamp,
-          longLamp: slot.longLamp,
-          inset,
-        };
+      for (let k = 0; k < curb.slots.length; k++) {
+        const slot = curb.slots[k];
+        const pole = curb.poles[k];
         poles.push(pole);
 
         if (slot.lamp) {

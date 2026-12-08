@@ -27,6 +27,7 @@ import {
   TURN_RIGHT,
 } from '../core/input';
 import { PlayerBody, EYE_HEIGHT } from '../core/player';
+import { planOverhead } from '../core/overhead';
 import { planBuildings, planTrees } from '../core/placement';
 import { planStreetFurniture, type StreetFurniture } from '../core/props';
 import { generateWorld, spawnPoint } from '../core/pathNetwork';
@@ -34,6 +35,7 @@ import { type SaveData, captureSave } from '../core/save';
 import { type Season, Season as SeasonEnum, seasonParams } from '../core/season';
 import { buildCity } from '../render/city';
 import { FrameClock } from '../render/frameClock';
+import { OverheadProps } from '../render/overhead';
 import { StreetProps } from '../render/props';
 import { SkyRenderer } from '../render/sky';
 import { TreeField } from '../render/trees';
@@ -88,6 +90,7 @@ export class Game {
   private readonly hud: HTMLElement;
   private readonly options: ResolvedOptions;
   private readonly props: StreetProps;
+  private readonly overhead: OverheadProps;
   private readonly furniture: StreetFurniture;
   private readonly trees: TreeField;
   private readonly minimap: MinimapHud;
@@ -178,6 +181,13 @@ export class Game {
     this.scene.add(this.trees.object);
     this.furniture = planStreetFurniture(graph, this.options.seed);
     this.props = new StreetProps(this.furniture, this.scene);
+    // The cross-street layer: the cables that cross a street and the gantries
+    // thrown up over it. It reads the trees off the placement plan, so it is
+    // planned after them.
+    this.overhead = new OverheadProps(
+      planOverhead(graph, this.options.seed, trees),
+      this.scene,
+    );
 
     const spawn = spawnPoint(graph, this.options.seed);
     this.body.position = options.at ? { ...options.at } : { x: spawn.pos.x, z: spawn.pos.y };
@@ -285,6 +295,7 @@ export class Game {
     // device pixel: the drawing buffer's height, not the CSS one.
     const buffer = this.renderer.getDrawingBufferSize(new THREE.Vector2());
     this.props.setViewport(buffer.y, this.camera.fov);
+    this.overhead.setViewport(buffer.y, this.camera.fov);
     this.minimap.resize();
   }
 

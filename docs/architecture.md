@@ -27,7 +27,8 @@ src/game/    玩法壳：输入（键鼠/触屏/陀螺仪）、画质档、主�
 | `layoutGraph.ts` | 路网图：节点/边/度数，地块从图的空隙里长出来 | `LayoutGraph` |
 | `collision.ts` | 建筑多边形的推出碰撞（玩家是运动学行走） | `CollisionIndex` |
 | `facade.ts` | 立面参数：4 种风格的 bay/floor 尺寸、窗规格、位置变体 | `facadeDims`、`facadeVariant` |
-| `props.ts` | 街具槽位：灯杆、灯臂、电线跨距 | `planStreetFurniture` |
+| `props.ts` | 街具槽位：灯杆、灯臂、电线跨距；一条边的"路缘线"（`blockCurb`）是杆位的唯一来源 | `planStreetFurniture`、`blockCurb` |
+| `overhead.ts` | 跨街层（Rust `overhead.rs`）：相向两侧之间的跨街电线 + 路面上的防护棚；净空 3.5 m 是硬规则 | `planOverhead`、`overheadLowest` |
 | `treeShape.ts` | 程序树骨架：树枝锥管 + 叶簇（每 species×variant 一个骨架） | `growTree` |
 | `season.ts` | 四季参数：叶密度、叶色、剪影基色 | `seasonParams` |
 | `player.ts` | 行走运动学：速度档、转身、抬头带 clamp | `PlayerBody`、`EYE_HEIGHT` |
@@ -37,7 +38,7 @@ src/game/    玩法壳：输入（键鼠/触屏/陀螺仪）、画质档、主�
 
 ## 一帧的数据流
 
-1. **启动**：`generateWorld(seed)` 生成路网（tier-0 骨架 + 两级路网的巷道/子地块）→ `planBuildings`/`planTrees`/`planBand`/`planStreetFurniture` 一次性规划全城 → `buildCity` 合并几何（每 style×wear 变体一个 mesh，逐楼 vertex color 染色）、`TreeField` 烘焙 12 种 (species, variant) 骨架后 instanced。
+1. **启动**：`generateWorld(seed)` 生成路网（tier-0 骨架 + 两级路网的巷道/子地块）→ `planBuildings`/`planTrees`/`planBand`/`planStreetFurniture`/`planOverhead` 一次性规划全城 → `buildCity` 合并几何（每 style×wear 变体一个 mesh，逐楼 vertex color 染色）、`TreeField` 烘焙 12 种 (species, variant) 骨架后 instanced。
 2. **每帧**：`PlayerBody.step`（输入 → 速度 → 碰撞推出）→ 相机放到 body 上 → `StreetProps.update`（灯头距离淡出）→ `SkyRenderer.render(scene, camera, dt)` 走五段离屏管线 → blit 到画布。
 
 ## 渲染管线（`src/render/sky.ts`）
@@ -73,7 +74,7 @@ scene  ──► sceneRT (HalfFloat + 4x MSAA + 深度纹理，清成透明黑)
 - `facadeTexture.ts` 在运行时 canvas 烘贴图：每 style 3 档 wear（墙变暗/积垢/亮灯率递减），albedo + emissive 两张（emissive 黑底只画亮窗）；1 张 = 4 开间 × 4 层，窗户物理尺寸恒定。
 - `city.ts` 把同 style×wear 的楼合并成一个 BufferGeometry；每栋楼的亮度/冷暖用顶点色染（hash 于位置）；女儿墙并入楼体，大屋顶的空调/水箱箱体并入 roofs 网格。
 - 树是骨架烘焙的 instanced 卡片（alphaTest 剪影）。切季节只换色调 uniform，叶几何按 3 ms/帧的预算分帧重烘，并按 (species, variant, density) 缓存——初建 27 ms 的同步卡顿已消除。
-- 街具（灯杆/灯臂/灯头）是 instanced mesh，灯头按距离 smoothstep 淡出。电线是**朝向相机的条带**（一个 draw call 覆盖全城），不是 `LineSegments`：GL 线恒定 1 px，走动会在像素行间跳；条带带屏幕空间最小宽度（1.6 px），否则会从 4x MSAA 采样点之间漏成珠链。
+- 街具（灯杆/灯臂/灯头）是 instanced mesh，灯头按距离 smoothstep 淡出。电线是**朝向相机的条带**（一个 draw call 覆盖全城），不是 `LineSegments`：GL 线恒定 1 px，走动会在像素行间跳；条带带屏幕空间最小宽度（1.6 px），否则会从 4x MSAA 采样点之间漏成珠链。跨街电线与防护棚在 `src/render/overhead.ts`：落线复用同一套条带机制（更粗），棚架是实例化圆柱（立柱）+ 实例化立方体（横梁/顶板）。
 
 ## HUD 与小地图（`src/game/minimap.ts`）
 
@@ -98,7 +99,7 @@ scene  ──► sceneRT (HalfFloat + 4x MSAA + 深度纹理，清成透明黑)
 
 ## 与 Bevy 版的关系
 
-同一份设计 ADR，玩法逻辑各写一份；世界尺度常量同值，但 RNG 不同导致世界**不逐位一致**；存档不跨端。Web 端已知缺口：两级路网的子地块建筑未排、跨街棚架未做、无云影。
+同一份设计 ADR，玩法逻辑各写一份；世界尺度常量同值，但 RNG 不同导致世界**不逐位一致**；存档不跨端。Web 端已知缺口：无云影。
 
 ## 当前状态与待办
 

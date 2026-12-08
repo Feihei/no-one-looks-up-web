@@ -15,6 +15,7 @@
 import * as THREE from 'three';
 
 import { FixtureMesh } from './fixtureMesh';
+import { buildWireRibbon, createWireMaterial } from './wireRibbon';
 import {
   CROSSARM_HALF,
   CROSSARM_MOUNT,
@@ -45,54 +46,12 @@ const WIRE_SEGMENTS = 8;
  * crawls. A ribbon with a real width is antialiased by multisample coverage
  * instead — but only once it covers at least one MSAA sample per pixel:
  * thinner than that, the ribbon falls *between* the sample points and reads as
- * a string of beads. Hence the screen-space floor below.
+ * a string of beads. Hence the screen-space floor in the ribbon module.
  */
 const WIRE_HALF_WIDTH = 0.01;
 
-/**
- * The narrowest a wire is allowed to rasterise, in device pixels.
- *
- * 4x MSAA takes four samples per pixel in a rotated grid; a strip narrower
- * than ~1.2 px can pass between them, leaving whole pixels uncovered and
- * breaking the cable into dots. 1.6 px keeps at least one sample hit in every
- * pixel along the line while staying below the two pixels that would make the
- * wire read as a cable bundle rather than a wire.
- */
-const WIRE_MIN_PIXELS = 1.6;
-
-/** The wire ribbon's vertex shader: a camera-facing strip around the polyline. */
-const WIRE_VERTEX_SHADER = /* glsl */ `
-  attribute vec3 aDirection;
-  attribute float aSide;
-  uniform float uHalfWidth;
-  uniform float uMinHalfPixels;
-  // World size of one device pixel at 1 m: 2*tan(fov/2)/viewportHeight.
-  uniform float uPixelScale;
-  void main() {
-    vec4 world = modelMatrix * vec4(position, 1.0);
-    vec3 direction = normalize(mat3(modelMatrix) * aDirection);
-    // The strip's width axis: perpendicular to the wire and to the view ray,
-    // so the ribbon always turns its face to the camera.
-    vec3 across = cross(direction, cameraPosition - world.xyz);
-    float lengthAcross = length(across);
-    across = lengthAcross > 1e-6 ? across / lengthAcross : vec3(1.0, 0.0, 0.0);
-    // A wire far away must not thin out below the multisample grid, or it
-    // breaks into beads; up close its true 2 cm width takes over.
-    float depth = -(viewMatrix * world).z;
-    float halfWidth = max(uHalfWidth, uMinHalfPixels * depth * uPixelScale);
-    gl_Position = projectionMatrix * viewMatrix * (world + vec4(across * halfWidth * aSide, 0.0));
-  }
-`;
-
-/** The wire ribbon's fragment shader: a flat silhouette colour, full coverage. */
-const WIRE_FRAGMENT_SHADER = /* glsl */ `
-  uniform vec3 uColor;
-  void main() {
-    // Alpha stays 1: the resolve pass reads it as the pixel's geometry
-    // coverage, which is what cuts the sky and the cloud behind the wire.
-    gl_FragColor = vec4(uColor, 1.0);
-  }
-`;
+/** The colour of the wire run: near-black against the dusk sky. */
+const WIRE_COLOR = 0x14110f;
 
 /**
  * The crossarm: a horizontal beam across the pole top with two insulator pegs
@@ -320,39 +279,21 @@ export class StreetProps {
     // camera-facing ribbon. A GL line cannot be widened, and its one-pixel
     // rasterisation is what made the overhead layer crawl as the walker
     // moved; a ribbon with a real width is antialiased by coverage instead.
-    const wirePositions: number[] = [];
-    const wireDirections: number[] = [];
-    const wireSides: number[] = [];
-    const wireIndices: number[] = [];
-    for (const span of furniture.wires) {
-      for (let s = 0; s < WIRE_SEGMENTS; s++) {
-        pushWireSegment(
-          wirePositions,
-          wireDirections,
-          wireSides,
-          wireIndices,
-          pointOnSpan(span, s / WIRE_SEGMENTS),
-          pointOnSpan(span, (s + 1) / WIRE_SEGMENTS),
-        );
-      }
-    }
-    const wireGeometry = new THREE.BufferGeometry();
-    wireGeometry.setAttribute('position', new THREE.Float32BufferAttribute(wirePositions, 3));
-    wireGeometry.setAttribute('aDirection', new THREE.Float32BufferAttribute(wireDirections, 3));
-    wireGeometry.setAttribute('aSide', new THREE.Float32BufferAttribute(wireSides, 1));
-    wireGeometry.setIndex(wireIndices);
-    wireGeometry.computeBoundingSphere();
-    const wireMaterial = new THREE.ShaderMaterial({
-      vertexShader: WIRE_VERTEX_SHADER,
-      fragmentShader: WIRE_FRAGMENT_SHADER,
-      uniforms: {
-        uColor: { value: new THREE.Color(0x14110f) },
-        uHalfWidth: { value: WIRE_HALF_WIDTH },
-        uMinHalfPixels: { value: WIRE_MIN_PIXELS * 0.5 },
-        uPixelScale: { value: 2 * Math.tan((45 * Math.PI) / 360) / window.innerHeight },
-      },
-      side: THREE.DoubleSide,
-    });
+    const wireGeometry = buildWireRibbon(
+      furniture.wires.map((span) => ({
+        from: { x: span.from.x, z: span.from.z },
+        to: { x: span.to.x, z: span.to.z },
+        height: span.height,
+        sag: WIRE_SAG,
+      })),
+      WIRE_SEGMENTS,
+    );
+    const wireMaterial = createWireMaterial(
+      WIRE_HALF_WIDTH,
+      WIRE_COLOR,
+      window.innerHeight,
+      45,
+    );
     const wires = new THREE.Mesh(wireGeometry, wireMaterial);
     wires.name = 'wires';
     wires.frustumCulled = false;
@@ -415,47 +356,4 @@ export class StreetProps {
     });
     this.longLampHeads.instanceMatrix.needsUpdate = true;
   }
-}
-
-/** A point on a wire span, with the parabola's sag. */
-function pointOnSpan(
-  span: { from: { x: number; z: number }; to: { x: number; z: number }; height: number },
-  t: number,
-): [number, number, number] {
-  const x = span.from.x + (span.to.x - span.from.x) * t;
-  const z = span.from.z + (span.to.z - span.from.z) * t;
-  const y = span.height - WIRE_SAG * 4 * t * (1 - t);
-  return [x, y, z];
-}
-
-/**
- * Appends one ribbon segment to the wire buffers.
- *
- * Every segment carries its own direction (the ribbon is widened in the vertex
- * shader, perpendicular to that direction and to the view ray) and a side flag
- * of -1/+1, so one draw call covers every span and height in the world.
- */
-function pushWireSegment(
-  positions: number[],
-  directions: number[],
-  sides: number[],
-  indices: number[],
-  from: [number, number, number],
-  to: [number, number, number],
-): void {
-  const dx = to[0] - from[0];
-  const dy = to[1] - from[1];
-  const dz = to[2] - from[2];
-  const length = Math.hypot(dx, dy, dz);
-  if (length < 1e-4) return;
-  const direction = [dx / length, dy / length, dz / length];
-  const base = positions.length / 3;
-  for (const point of [from, to]) {
-    for (const side of [-1, 1]) {
-      positions.push(point[0], point[1], point[2]);
-      directions.push(direction[0], direction[1], direction[2]);
-      sides.push(side);
-    }
-  }
-  indices.push(base, base + 1, base + 2, base + 2, base + 1, base + 3);
 }

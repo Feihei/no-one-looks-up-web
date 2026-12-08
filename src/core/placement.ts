@@ -116,6 +116,16 @@ export interface PlacedBuilding {
   yaw: number;
 }
 
+/** The curb a street tree stands on. */
+export interface TreeFrontage {
+  /** The block that owns the curb. */
+  blockId: number;
+  /** The block's perimeter edge index. */
+  edge: number;
+  /** The tree's distance from the edge's midpoint, along the edge (m). */
+  along: number;
+}
+
 /** One placed tree. */
 export interface PlacedTree {
   x: number;
@@ -130,6 +140,15 @@ export interface PlacedTree {
   variant: number;
   /** Forest trees are bigger and denser than street trees. */
   forest: boolean;
+  /**
+   * The curb the tree stands on; street trees only.
+   *
+   * The cross-street layer must not throw a gantry over a tree crown, and a
+   * crown is 2.2 m wide around a trunk it cannot see from the plan -- so the
+   * layer needs to know which curb the tree belongs to, not just where it
+   * stands. Forest trees have none: they are not on a street.
+   */
+  frontage?: TreeFrontage;
 }
 
 /** Axis-aligned footprint, used for the overlap rejection. */
@@ -579,6 +598,7 @@ function placeBlockStreetTrees(
         species,
         variant: treeVariant(x, z, index),
         forest: false,
+        frontage: { blockId: block.id, edge: i, along: t - edgeLen * 0.5 },
       });
     }
   }
