@@ -32,7 +32,7 @@ import { type Branch, type TreeSkeleton, crownHeight, crownWidth, growTree } fro
 import { leafAtlas } from './leafTexture';
 
 /** The sides of one branch tube. */
-const BRANCH_SIDES = 5;
+export const BRANCH_SIDES = 5;
 
 /** The crossed cards one leaf cluster is drawn with. */
 const CARDS_PER_CLUSTER = 6;
@@ -62,66 +62,218 @@ export function foliageLinearColor(season: SeasonParams): THREE.Color {
   return new THREE.Color().setRGB(srgb[0], srgb[1], srgb[2], THREE.SRGBColorSpace);
 }
 
-/** A tapered tube from `branch.start` to `branch.end`. */
-function pushBranch(
+/**
+ * One cross-section of a branch tube: a centre, a radius, and the frame its
+ * points are laid out in.
+ *
+ * The frame is what makes a chain of branches one tube. A tube that was built
+ * per branch measured its frame from the branch's own axis, and the axis of
+ * one branch is not the axis of the next: at a joint the two cross-sections
+ * came out rotated against each other, and the sliver of sky between them
+ * showed straight through the branch.
+ */
+interface TubeRing {
+  /** The centre of the ring. */
+  center: THREE.Vector3;
+  /** The radius of the ring. */
+  radius: number;
+  /** The ring's first axis. */
+  u: THREE.Vector3;
+  /** The ring's second axis, perpendicular to the first. */
+  w: THREE.Vector3;
+}
+
+/**
+ * The frame of a tube's first ring.
+ *
+ * The reference is chosen so it is never parallel to the axis, which is the
+ * whole reason the old per-branch frame had a seam: the reference flipped
+ * between (0,1,0) and (1,0,0) as a branch tipped past vertical, and the
+ * frame turned with it.
+ */
+function firstFrame(axis: THREE.Vector3): { u: THREE.Vector3; w: THREE.Vector3 } {
+  const reference =
+    Math.abs(axis.y) < 0.99 ? new THREE.Vector3(0, 1, 0) : new THREE.Vector3(1, 0, 0);
+  const u = new THREE.Vector3().crossVectors(axis, reference).normalize();
+  const w = new THREE.Vector3().crossVectors(axis, u).normalize();
+  return { u, w };
+}
+
+/**
+ * The frame of the next ring: the current one, turned by the least rotation
+ * that carries the old axis onto the new one.
+ *
+ * Carrying the frame is what keeps a chain watertight: every ring after the
+ * first is the one before it, rotated a little, so the pentagons of two
+ * branches that meet share their ring exactly.
+ */
+function carriedFrame(
+  u: THREE.Vector3,
+  w: THREE.Vector3,
+  from: THREE.Vector3,
+  to: THREE.Vector3,
+): { u: THREE.Vector3; w: THREE.Vector3 } {
+  const step = new THREE.Quaternion().setFromUnitVectors(from, to);
+  return {
+    u: u.clone().applyQuaternion(step),
+    w: w.clone().applyQuaternion(step),
+  };
+}
+
+/**
+ * The rings of one branch chain, from its root to its tip.
+ *
+ * A chain's branches meet end to end, so the ring at a joint belongs to the
+ * branch below it and the branch above it alike: it is listed once.
+ */
+function chainRings(chain: readonly Branch[]): TubeRing[] {
+  const rings: TubeRing[] = [];
+  const axes: THREE.Vector3[] = [];
+  for (const branch of chain) {
+    const start = new THREE.Vector3(...branch.start);
+    const end = new THREE.Vector3(...branch.end);
+    const delta = end.clone().sub(start);
+    // A branch of no length has no axis of its own: it keeps the one before
+    // it, so the ring stays finite instead of turning the whole bake into
+    // NaNs.
+    const axis =
+      delta.length() < 1e-6
+        ? axes.length
+          ? axes[axes.length - 1].clone()
+          : new THREE.Vector3(0, 1, 0)
+        : delta.normalize();
+    axes.push(axis);
+    if (rings.length === 0) {
+      rings.push({ center: start, radius: branch.radius, u: new THREE.Vector3(), w: new THREE.Vector3() });
+    }
+    rings.push({
+      center: end,
+      radius: branch.endRadius,
+      u: new THREE.Vector3(),
+      w: new THREE.Vector3(),
+    });
+  }
+
+  // The frames: the first is measured, the rest are carried along the chain.
+  const first = firstFrame(axes[0]);
+  rings[0].u = first.u;
+  rings[0].w = first.w;
+  for (let index = 1; index < rings.length; index++) {
+    // The last ring has no axis of its own: it is the tip of the last
+    // branch, so it keeps the frame it was carried to.
+    const from = axes[index - 1];
+    const to = index < axes.length ? axes[index] : axes[index - 1];
+    const carried = carriedFrame(rings[index - 1].u, rings[index - 1].w, from, to);
+    rings[index].u = carried.u;
+    rings[index].w = carried.w;
+  }
+  return rings;
+}
+
+/**
+ * Lays one chain of branches out as a single tube.
+ *
+ * The branches of a chain are one limb, so they are drawn as one tube: the
+ * ring at a joint is a single set of vertices that both of its branches
+ * share. Drawn per branch, every joint was a seam.
+ */
+function pushChain(
   positions: number[],
   normals: number[],
   indices: number[],
-  branch: Branch,
+  chain: readonly Branch[],
 ): void {
-  const start = new THREE.Vector3(...branch.start);
-  const end = new THREE.Vector3(...branch.end);
-  const delta = end.clone().sub(start);
-  const length = delta.length();
-  if (length < 1e-3) return;
-
-  const dir = delta.clone().divideScalar(length);
-  // A reference vector that is not parallel to the tube's axis.
-  const reference = Math.abs(dir.y) < 0.99 ? new THREE.Vector3(0, 1, 0) : new THREE.Vector3(1, 0, 0);
-  const u = new THREE.Vector3().crossVectors(dir, reference).normalize();
-  const w = new THREE.Vector3().crossVectors(dir, u).normalize();
-
+  const rings = chainRings(chain);
   const base = positions.length / 3;
-  const rings: [THREE.Vector3, number][] = [
-    [start, branch.radius],
-    [end, branch.endRadius],
-  ];
-  for (const [center, radius] of rings) {
+
+  for (const ring of rings) {
     for (let side = 0; side < BRANCH_SIDES; side++) {
       const angle = (side / BRANCH_SIDES) * Math.PI * 2;
-      const normal = u
+      const normal = ring.u
         .clone()
         .multiplyScalar(Math.cos(angle))
-        .addScaledVector(w, Math.sin(angle));
+        .addScaledVector(ring.w, Math.sin(angle));
       positions.push(
-        center.x + normal.x * radius,
-        center.y + normal.y * radius,
-        center.z + normal.z * radius,
+        ring.center.x + normal.x * ring.radius,
+        ring.center.y + normal.y * ring.radius,
+        ring.center.z + normal.z * ring.radius,
       );
       normals.push(normal.x, normal.y, normal.z);
     }
   }
-  for (let side = 0; side < BRANCH_SIDES; side++) {
-    const a = base + side;
-    const b = base + ((side + 1) % BRANCH_SIDES);
-    const c = base + BRANCH_SIDES + side;
-    const d = base + BRANCH_SIDES + ((side + 1) % BRANCH_SIDES);
-    // Wound counter-clockwise seen from outside the tube, so the trunk is
-    // drawn where its normals point and not culled away from the camera.
-    indices.push(a, b, c, b, d, c);
+
+  for (let index = 0; index + 1 < rings.length; index++) {
+    const from = base + index * BRANCH_SIDES;
+    const to = from + BRANCH_SIDES;
+    for (let side = 0; side < BRANCH_SIDES; side++) {
+      const a = from + side;
+      const b = from + ((side + 1) % BRANCH_SIDES);
+      const c = to + side;
+      const d = to + ((side + 1) % BRANCH_SIDES);
+      // Wound counter-clockwise seen from outside the tube, so the trunk is
+      // drawn where its normals point and not culled away from the camera.
+      indices.push(a, b, c, b, d, c);
+    }
   }
 }
 
-/** Bakes the branches of a skeleton into one geometry. */
+/**
+ * The tube of one branch chain, on its own.
+ *
+ * Exported so the geometry can be checked by itself: a chain's tube is
+ * watertight at every joint, and open only at its two ends.
+ */
+export function buildChainTube(chain: readonly Branch[]): THREE.BufferGeometry {
+  const positions: number[] = [];
+  const normals: number[] = [];
+  const indices: number[] = [];
+  pushChain(positions, normals, indices, chain);
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geometry.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
+  geometry.setIndex(indices);
+  geometry.computeBoundingSphere();
+  return geometry;
+}
+
+/**
+ * The branches of a skeleton, grouped into the limbs they grow along.
+ *
+ * A limb is one run of segments from the root to a tip: the branches that
+ * share a `limb` meet end to end, so they are one tube. Exported so the
+ * geometry can be checked limb by limb.
+ */
+export function limbChains(skeleton: TreeSkeleton): Branch[][] {
+  const chains = new Map<number, Branch[]>();
+  for (const branch of skeleton.branches) {
+    const chain = chains.get(branch.limb);
+    if (chain) chain.push(branch);
+    else chains.set(branch.limb, [branch]);
+  }
+  return [...chains.values()];
+}
+
+/**
+ * Bakes the branches of a skeleton into one geometry.
+ *
+ * The branches of a chain are one limb, so a chain is one tube: a joint's
+ * ring is shared by the two branches that meet there, and no seam opens
+ * between them.
+ */
 function bakeWood(skeleton: TreeSkeleton): THREE.BufferGeometry {
   const positions: number[] = [];
   const normals: number[] = [];
   const indices: number[] = [];
-  for (const branch of skeleton.branches) {
-    // Sub-millimetre twigs contribute nothing at any viewing distance.
-    if (branch.radius < 0.004) continue;
-    pushBranch(positions, normals, indices, branch);
+
+  for (const chain of limbChains(skeleton)) {
+    // Sub-millimetre twigs contribute nothing at any viewing distance. The
+    // radius only shrinks along a chain, so the thin ones are at its tip.
+    let usable = chain.length;
+    while (usable > 0 && chain[usable - 1].radius < 0.004) usable--;
+    if (usable === 0) continue;
+    pushChain(positions, normals, indices, chain.slice(0, usable));
   }
+
   const geometry = new THREE.BufferGeometry();
   geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
   geometry.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));

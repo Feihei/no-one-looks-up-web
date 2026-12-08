@@ -37,6 +37,9 @@ import {
 /** The number of segments a wire span is drawn with. */
 const WIRE_SEGMENTS = 8;
 
+/** The world's up axis: every bracket is turned around it. */
+const UP = new THREE.Vector3(0, 1, 0);
+
 /**
  * The half width of a wire (m): a 2 cm cable, the diameter of a real drop wire.
  *
@@ -105,6 +108,18 @@ function lampHeadGeometry(): THREE.BufferGeometry {
 }
 
 /**
+ * The centre of the short lamp's lens, in the bracket's own frame.
+ *
+ * The lens is baked at the far end of the bracket, so the head instance has
+ * to carry the bracket's turn: rotated any other way, the lens leaves the
+ * housing and hangs in the air beside the pole. Exported so the head can be
+ * checked against the bracket it hangs on.
+ */
+export function lampLensLocal(): THREE.Vector3 {
+  return new THREE.Vector3(LAMP_ARM_LENGTH - 0.125, -0.154, 0);
+}
+
+/**
  * The long bracket: a mount plate against the pole, a diagonal riser, a level
  * run out over the road, and a head housing hanging from its end.
  *
@@ -143,6 +158,20 @@ function longLampHeadGeometry(): THREE.BufferGeometry {
   return mesh.build();
 }
 
+/**
+ * The centre of the long lamp's lens, in the bracket's own frame.
+ *
+ * The same rule as the short bracket: the head is baked in the bracket's
+ * frame and has to be turned with it.
+ */
+export function longLampLensLocal(): THREE.Vector3 {
+  return new THREE.Vector3(
+    LONG_LAMP_REACH - 0.19,
+    (LONG_LAMP_LENS_BOTTOM + LONG_LAMP_HOUSING_BOTTOM + 0.01) * 0.5,
+    0,
+  );
+}
+
 export class StreetProps {
   readonly group = new THREE.Group();
 
@@ -156,6 +185,17 @@ export class StreetProps {
   private readonly longLampAnchors: readonly THREE.Vector3[];
   /** The long brackets' heads, for the glow range. */
   private readonly longLampPositions: readonly THREE.Vector3[];
+  /**
+   * Each short bracket's own turn (rad).
+   *
+   * The head is baked in the bracket's frame, so the head instance has to be
+   * turned the same way the bracket is. Rebuilt from scratch on every update,
+   * a head that lost its turn left the housing and hung in the air beside the
+   * pole.
+   */
+  private readonly lampYaws: readonly number[];
+  /** Each long bracket's own turn (rad), for the same reason. */
+  private readonly longLampYaws: readonly number[];
   private readonly wireMaterial: THREE.ShaderMaterial;
   private readonly lastCull = new THREE.Vector3(1e9, 0, 1e9);
 
@@ -185,6 +225,7 @@ export class StreetProps {
       poles.setMatrixAt(index, matrix);
     });
     poles.instanceMatrix.needsUpdate = true;
+    poles.name = 'poles';
     this.group.add(poles);
 
     // The crossarms: the beams the three-wire run meets, square across the
@@ -202,6 +243,7 @@ export class StreetProps {
       crossarms.setMatrixAt(index, matrix);
     });
     crossarms.instanceMatrix.needsUpdate = true;
+    crossarms.name = 'crossarms';
     this.group.add(crossarms);
 
     // The lamp brackets: a mount plate on the pole and an arm reaching out
@@ -221,10 +263,14 @@ export class StreetProps {
     });
     this.lampHeads = new THREE.InstancedMesh(lampHeadGeometry(), headMaterial, furniture.lamps.length);
 
+    // Each bracket's own turn, kept so the head can be rebuilt with it.
+    this.lampYaws = furniture.lamps.map((lamp) =>
+      Math.atan2(-(lamp.z - lamp.poleZ), lamp.x - lamp.poleX),
+    );
+
     furniture.lamps.forEach((lamp, index) => {
-      const dx = lamp.x - lamp.poleX;
-      const dz = lamp.z - lamp.poleZ;
-      quaternion.setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.atan2(-dz, dx));
+      const yaw = this.lampYaws[index];
+      quaternion.setFromAxisAngle(UP, yaw);
       position.set(lamp.poleX, lamp.y, lamp.poleZ);
       scale.set(1, 1, 1);
       matrix.compose(position, quaternion, scale);
@@ -234,7 +280,9 @@ export class StreetProps {
       this.lampHeads.setMatrixAt(index, matrix);
     });
     arms.instanceMatrix.needsUpdate = true;
+    arms.name = 'lampArms';
     this.lampHeads.instanceMatrix.needsUpdate = true;
+    this.lampHeads.name = 'lampHeads';
     this.group.add(arms, this.lampHeads);
 
     this.lampAnchors = furniture.lamps.map(
@@ -254,10 +302,14 @@ export class StreetProps {
       headMaterial,
       furniture.longLamps.length,
     );
+
+    this.longLampYaws = furniture.longLamps.map((lamp) =>
+      Math.atan2(-(lamp.z - lamp.poleZ), lamp.x - lamp.poleX),
+    );
+
     furniture.longLamps.forEach((lamp, index) => {
-      const dx = lamp.x - lamp.poleX;
-      const dz = lamp.z - lamp.poleZ;
-      quaternion.setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.atan2(-dz, dx));
+      const yaw = this.longLampYaws[index];
+      quaternion.setFromAxisAngle(UP, yaw);
       position.set(lamp.poleX, lamp.y, lamp.poleZ);
       scale.set(1, 1, 1);
       matrix.compose(position, quaternion, scale);
@@ -265,7 +317,9 @@ export class StreetProps {
       this.longLampHeads.setMatrixAt(index, matrix);
     });
     longArms.instanceMatrix.needsUpdate = true;
+    longArms.name = 'longLampArms';
     this.longLampHeads.instanceMatrix.needsUpdate = true;
+    this.longLampHeads.name = 'longLampHeads';
     this.group.add(longArms, this.longLampHeads);
 
     this.longLampAnchors = furniture.longLamps.map(
@@ -324,7 +378,9 @@ export class StreetProps {
    *
    * The lens is baked at the far end of its bracket, so the instance stays
    * anchored on the pole: the fade scales the lens down towards the pole
-   * instead of teleporting it.
+   * instead of teleporting it. The instance also has to keep the bracket's
+   * own turn -- the lens is baked in the bracket's frame, so a head rebuilt
+   * without that turn leaves its housing and hangs in the air.
    */
   update(cameraPosition: THREE.Vector3): void {
     if (cameraPosition.distanceToSquared(this.lastCull) < 16) return;
@@ -339,6 +395,10 @@ export class StreetProps {
       const fade = THREE.MathUtils.clamp((LAMP_GLOW_RANGE - dist) / 12, 0, 1);
       const s = fade * fade * (3 - 2 * fade);
       position.copy(this.lampAnchors[index]);
+      // The lens is baked at the far end of the bracket, so the head has to
+      // keep the bracket's turn. Left at the identity, the head turned to
+      // world +X and the lens left its housing to hang in the air.
+      quaternion.setFromAxisAngle(UP, this.lampYaws[index]);
       scale.set(s, s, s);
       matrix.compose(position, quaternion, scale);
       this.lampHeads.setMatrixAt(index, matrix);
@@ -350,6 +410,7 @@ export class StreetProps {
       const fade = THREE.MathUtils.clamp((LAMP_GLOW_RANGE - dist) / 12, 0, 1);
       const s = fade * fade * (3 - 2 * fade);
       position.copy(this.longLampAnchors[index]);
+      quaternion.setFromAxisAngle(UP, this.longLampYaws[index]);
       scale.set(s, s, s);
       matrix.compose(position, quaternion, scale);
       this.longLampHeads.setMatrixAt(index, matrix);
