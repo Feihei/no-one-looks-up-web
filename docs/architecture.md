@@ -4,7 +4,7 @@
 
 ## 一句话
 
-玩家在一个 0.8 km 的正交网格街区里以 1.2–2.0 m/s 散步，永远抬头 22.55°–60°——游戏的全部内容就是"从肩头往上看"的这条视觉带。世界由种子在浏览器里确定性生成，没有后端。
+玩家在一个 0.8 km 的正交网格街区里以 2.0–5.0 m/s 散步，永远抬头 22.55°–60°——游戏的全部内容就是"从肩头往上看"的这条视觉带。世界由种子在浏览器里确定性生成，没有后端。
 
 ## 三层结构
 
@@ -20,10 +20,11 @@ src/game/    玩法壳：输入（键鼠/触屏/陀螺仪）、画质档、主�
 
 | 模块 | 职责 | 关键导出 |
 | --- | --- | --- |
-| `pathNetwork.ts` | 世界生成主管线：干道十字、格点扰动、街坊单元边 → `LayoutGraph` | `generateWorld(seed)`、`spawnPoint` |
+| `pathNetwork.ts` | 世界生成主管线：类型场（站点加权）+ 每个主干象限递归二分到步行尺度街区 + 格点扰动 → `LayoutGraph` | `generateWorld(seed)`、`spawnPoint` |
 | `subdivision.ts` | 两级路网（ADR-0008）：在 tier-0 之后切街区内巷道 + 巷口 T 形节点 + 子地块 | `subdivideBlocks`、`subdivisionParamsOf` |
 | `placement.ts` | 在 `LayoutGraph` 的地块上摆建筑（按 BlockType 参数）与树；细分地块按"一个开放面一排"排，相向的两排各占一半进深、在地块中线相接（不许互相穿模） | `planBuildings`、`planTrees`、`PlacedBuilding` |
-| `band.ts` | 外圈 scenery band：沿围合路一排铺面 + 巷树 + 角落树丛 | `planBand`、`BandBuilding`（带 wear/variant） |
+| `band.ts` | 外圈 scenery band：沿围合路一排铺面 + 巷树 + 角落树丛；每边 2–4 段口袋广场后退 10–18 m，碰撞按段生成；被 `ring.ts` 删掉的环路段（U 型凹进 / 角部 L 型转折）由整排建筑前移填满 | `planBand`、`planBandSquares`、`bandSolidRects`、`cutCovers`、`BandBuilding`（带 wear/variant） |
+| `ring.ts` | 外环切口：在两出口（路口/巷口）之间删段（U 型）、角部删到两侧最近出口（L 型），按几何从图里删段 | `planRingCuts`、`applyRingCuts`、`RingCut` |
 | `layoutGraph.ts` | 路网图：节点/边/度数，地块从图的空隙里长出来 | `LayoutGraph` |
 | `collision.ts` | 建筑多边形的推出碰撞（玩家是运动学行走） | `CollisionIndex` |
 | `facade.ts` | 立面参数：4 种风格的 bay/floor 尺寸、窗规格、位置变体 | `facadeDims`、`facadeVariant` |

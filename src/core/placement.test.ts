@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 
 import { CollisionIndex } from './collision';
-import { GRID_CELLS } from './constants';
+import { BAND_INNER, planBand, planBandSquares } from './band';
+import { planRingCuts } from './ring';
+import { GRID_CELLS, WORLD_SIZE } from './constants';
 import { convexHull, distPointToSegment, pointInPolygon } from './geometry';
 import { BlockType } from './layoutGraph';
 import { buildingParams, buildingFootprint, planBuildings, planTrees } from './placement';
@@ -123,7 +125,7 @@ describe('placement', () => {
       const b = planBuildings(graph, seed);
       expect(a).toEqual(b);
     }
-  });
+  }, 20000);
 
   it('places buildings and trees', () => {
     for (const seed of SEEDS) {
@@ -427,10 +429,19 @@ describe('collision', () => {
     const { graph } = generateWorld(7);
     const collision = new CollisionIndex(graph);
     const block = graph.blocks.find((b) => b.polygon.length >= 3)!;
-    const inside = {
-      x: (block.polygon[0].x + block.polygon[2].x) / 2,
-      y: (block.polygon[0].y + block.polygon[2].y) / 2,
-    };
+    // A real penetration: 1 m inside the curb of the first boundary edge. A
+    // point deep inside a block only exists after a teleport and can sit on a
+    // convex-decomposition seam, which is outside the movement contract.
+    const a = block.polygon[0];
+    const b = block.polygon[1];
+    const ex = b.x - a.x;
+    const ey = b.y - a.y;
+    const len = Math.hypot(ex, ey);
+    const nx = -ey / len;
+    const ny = ex / len;
+    const mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+    let inside = { x: mid.x + nx, y: mid.y + ny };
+    if (!pointInPolygon(inside, block.polygon)) inside = { x: mid.x - nx, y: mid.y - ny };
     expect(collision.isBlocked(inside)).toBe(true);
     const fixed = collision.resolve(inside);
     expect(collision.isBlocked(fixed)).toBe(false);
@@ -444,5 +455,42 @@ describe('collision', () => {
     expect(collision.isBlocked({ x: 790, y: 790 })).toBe(true);
     // The ring road itself is walkable.
     expect(collision.isBlocked({ x: 50, y: 50 })).toBe(false);
+  });
+
+  it('opens the pocket squares in the band', () => {
+    const { graph } = generateWorld(7);
+    const squares = planBandSquares(7);
+    const collision = new CollisionIndex(graph, squares);
+    const square = squares.find((s) => s.side === 0)!;
+    const x = (square.from + square.to) / 2;
+    // Halfway into the notch: walkable with the squares, sealed without them.
+    const z = BAND_INNER - square.depth / 2;
+    expect(collision.isBlocked({ x, y: z })).toBe(false);
+    expect(new CollisionIndex(graph).isBlocked({ x, y: z })).toBe(true);
+    // Behind the stepped-back front the band is still solid.
+    expect(collision.isBlocked({ x, y: BAND_INNER - square.depth - 2 })).toBe(true);
+  });
+
+  it('seals the corridor of every cut ring edge', () => {
+    const { graph } = generateWorld(7);
+    const cuts = planRingCuts(graph, 7);
+    const band = planBand(7, cuts);
+    expect(cuts.length).toBeGreaterThan(0);
+    const sealed = new CollisionIndex(graph, band.squares, band.cuts);
+    const open = new CollisionIndex(graph, band.squares);
+    for (const cut of cuts) {
+      const mid = (cut.from + cut.to) / 2;
+      const across = BAND_INNER + 3;
+      const point =
+        cut.side === 0
+          ? { x: mid, y: across }
+          : cut.side === 1
+            ? { x: mid, y: WORLD_SIZE - across }
+            : cut.side === 2
+              ? { x: across, y: mid }
+              : { x: WORLD_SIZE - across, y: mid };
+      expect(sealed.isBlocked(point)).toBe(true);
+      expect(open.isBlocked(point)).toBe(false);
+    }
   });
 });

@@ -4,16 +4,18 @@
  * The world model is negative-form for streets: the *blocks* are solid and
  * the streets are the negative space between them. So there is no street
  * collider at all — only one solid prism per block polygon, and the player
- * walks the gaps. The outer scenery band is sealed the same way, with one
- * rectangle per side of the ring.
+ * walks the gaps. The outer scenery band is sealed with rectangles, one run
+ * per side, stepping back where a pocket square cuts into it.
  *
  * The polygons here are the block's inset polygons, so a player who strays
  * into a block is pushed back out to the curb they came from.
  */
 
+import { type BandSquare, bandSolidRects } from './band';
 import { convexDecompose, pointInPolygon } from './geometry';
 import { type LayoutGraph, type Vec2Like } from './layoutGraph';
-import { CELL_SIZE, GRID_CELLS, OUTER_BAND_CELLS, STREET_WIDTH } from './constants';
+import type { RingCut } from './ring';
+import { CELL_SIZE, GRID_CELLS } from './constants';
 
 /** Radius of the player capsule, in meters. */
 export const PLAYER_RADIUS = 0.35;
@@ -104,7 +106,11 @@ export class CollisionIndex {
   private readonly solids: Solid[];
   private readonly bounds: { minX: number; minZ: number; maxX: number; maxZ: number };
 
-  constructor(graph: LayoutGraph) {
+  constructor(
+    graph: LayoutGraph,
+    squares: readonly BandSquare[] = [],
+    cuts: readonly RingCut[] = [],
+  ) {
     this.solids = [];
     for (const block of graph.blocks) {
       // ADR-0008: a subdivided block collides per PLOT, so the lanes between
@@ -124,18 +130,19 @@ export class CollisionIndex {
         for (const piece of convexDecompose(block.polygon)) this.solids.push(piece);
       }
     }
-    // The ring road runs along the lattice line that separates the scenery
-    // band from the first block row, so the band itself starts half a street
-    // width further out.
-    const half = STREET_WIDTH * 0.5;
+    // The band is solid up to the ring road's outer curb, except where a
+    // pocket square steps it back: those rects are the walkable notches. A cut
+    // edge seals the corridor it left behind, so the ring is broken there.
+    for (const rect of bandSolidRects(squares, cuts)) {
+      this.solids.push([
+        { x: rect.x0, y: rect.z0 },
+        { x: rect.x1, y: rect.z0 },
+        { x: rect.x1, y: rect.z1 },
+        { x: rect.x0, y: rect.z1 },
+      ]);
+    }
     const size = GRID_CELLS * CELL_SIZE;
-    const band = OUTER_BAND_CELLS * CELL_SIZE;
-    this.bounds = {
-      minX: band - half,
-      minZ: band - half,
-      maxX: size - band + half,
-      maxZ: size - band + half,
-    };
+    this.bounds = { minX: 0, minZ: 0, maxX: size, maxZ: size };
   }
 
   /** Whether a point at the given radius touches any solid. */

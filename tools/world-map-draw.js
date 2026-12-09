@@ -17,25 +17,32 @@
   const cfg = window.__MAP_CONFIG;
   if (!cfg) throw new Error('__MAP_CONFIG is missing');
 
-  const [pathNet, placement, layout, propsMod] = await Promise.all([
+  const [pathNet, placement, layout, propsMod, bandMod, ringMod] = await Promise.all([
     import('/src/core/pathNetwork.ts'),
     import('/src/core/placement.ts'),
     import('/src/core/layoutGraph.ts'),
     import('/src/core/props.ts'),
+    import('/src/core/band.ts'),
+    import('/src/core/ring.ts'),
   ]);
 
   const { generateWorld, spawnPoint } = pathNet;
   const { planBuildings, planTrees, footprintCorners } = placement;
   const { BlockType, EdgeKind, blockCenter } = layout;
   const { planStreetFurniture } = propsMod;
+  const { planBand } = bandMod;
+  const { planRingCuts, applyRingCuts } = ringMod;
 
   const seed = cfg.seed >>> 0;
   const world = cfg.worldSize;
 
   const { graph, grid } = generateWorld(seed);
+  const cuts = planRingCuts(graph, seed);
+  applyRingCuts(graph, cuts);
   const buildings = planBuildings(graph, seed);
   const trees = planTrees(graph, seed);
   const furniture = planStreetFurniture(graph, seed);
+  const band = planBand(seed, cuts);
   const spawn = spawnPoint(graph, seed);
 
   // The close-up window: the densest cluster of the requested kind, the same
@@ -230,6 +237,65 @@
     }
   }
 
+  // --------------------------------------------------------------- band ---
+  // The scenery band: the row the walker sees across the ring road. Empty
+  // stretches in it are the alleys and the pocket squares.
+  if (!rustMode) {
+    for (const building of band.buildings) {
+      const corners = footprintCorners(
+        building.x,
+        building.z,
+        building.width,
+        building.depth,
+        building.yaw,
+      );
+      path(corners);
+      ctx.fillStyle = '#332e26';
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(0,0,0,0.5)';
+      ctx.lineWidth = 0.6;
+      ctx.stroke();
+    }
+    // Cut ring edges: the street is gone and the band stepped over the
+    // corridor, so the outer outline recesses instead of running straight.
+    const FRONT = bandMod.BAND_INNER;
+    const REACH = bandMod.CUT_REACH;
+    ctx.fillStyle = 'rgba(202,104,74,0.55)';
+    for (const cut of band.cuts) {
+      let x0;
+      let x1;
+      let z0;
+      let z1;
+      switch (cut.side) {
+        case 0:
+          x0 = cut.from;
+          x1 = cut.to;
+          z0 = FRONT;
+          z1 = FRONT + REACH;
+          break;
+        case 1:
+          x0 = cut.from;
+          x1 = cut.to;
+          z0 = world - FRONT - REACH;
+          z1 = world - FRONT;
+          break;
+        case 2:
+          x0 = FRONT;
+          x1 = FRONT + REACH;
+          z0 = cut.from;
+          z1 = cut.to;
+          break;
+        default:
+          x0 = world - FRONT - REACH;
+          x1 = world - FRONT;
+          z0 = cut.from;
+          z1 = cut.to;
+          break;
+      }
+      ctx.fillRect(px(x0), py(z0), (x1 - x0) * scale, (z1 - z0) * scale);
+    }
+  }
+
   // ------------------------------------------------------------ streets ---
   // The arterial gets a soft band of its real width so the main road reads
   // as the main road; the other tiers are center lines.
@@ -279,6 +345,13 @@
     for (const tree of trees) {
       const r = Math.max(1.1, tree.radius * scale * 0.85);
       ctx.fillStyle = tree.forest ? COLORS.treeForest : COLORS.treeStreet;
+      ctx.beginPath();
+      ctx.arc(px(tree.x), py(tree.z), r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    for (const tree of band.trees) {
+      const r = Math.max(1.1, tree.radius * scale * 0.85);
+      ctx.fillStyle = COLORS.treeStreet;
       ctx.beginPath();
       ctx.arc(px(tree.x), py(tree.z), r, 0, Math.PI * 2);
       ctx.fill();
@@ -511,6 +584,10 @@
     ctx.fillText(`POLES  ${furniture.poles.length}`, lx, ly);
     ly += 16;
     ctx.fillText(`LAMPS  ${furniture.lamps.length + furniture.longLamps.length}`, lx, ly);
+    ly += 16;
+    ctx.fillText(`BAND  ${band.buildings.length} buildings, ${band.squares.length} squares`, lx, ly);
+    ly += 16;
+    ctx.fillText(`CUTS  ${band.cuts.length} ring edges removed`, lx, ly);
     ly += 26;
 
     // The scale bar: 100 m of the map, drawn to the same scale as the world.

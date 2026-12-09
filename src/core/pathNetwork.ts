@@ -928,9 +928,20 @@ export function spawnPoint(graph: LayoutGraph, seed: number): { pos: Vec2; yaw: 
   const mixed = (BigInt(seed >>> 0) * 0x9e3779b97f4a7c15n) & 0xffffffffffffffffn;
   const rotated = ((mixed << 23n) | (mixed >> 41n)) & 0xffffffffffffffffn;
   const rng = new Rng(Number((rotated ^ BigInt(SPAWN_SALT)) & 0xffffffffn));
+  // Only junctions that still have at least two real streets: a ring cut can
+  // leave a corner node behind with no edge at all, and spawning inside the
+  // solid band there would drop the walker into a wall.
+  const degree = new Map<number, number>();
+  for (const edge of graph.edges) {
+    if (edge.kind === EdgeKind.Lane) continue;
+    degree.set(edge.from, (degree.get(edge.from) ?? 0) + 1);
+    degree.set(edge.to, (degree.get(edge.to) ?? 0) + 1);
+  }
   const junctions: number[] = [];
   graph.nodes.forEach((node, index) => {
-    if (node.kind === 'Junction') junctions.push(index);
+    if (node.kind === 'Junction' && (degree.get(index) ?? 0) >= 2) {
+      junctions.push(index);
+    }
   });
   if (junctions.length === 0) {
     return { pos: { x: WORLD_SIZE * 0.5, y: WORLD_SIZE * 0.5 }, yaw: 0 };

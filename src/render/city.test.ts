@@ -40,7 +40,7 @@ const BUILDINGS: PlacedBuilding[] = [
 function plan(buildings: PlacedBuilding[]): CityPlan {
   return {
     buildings,
-    band: { buildings: [], trees: [] },
+    band: { buildings: [], trees: [], squares: [], cuts: [] },
     season: seasonParams(Season.Summer),
   };
 }

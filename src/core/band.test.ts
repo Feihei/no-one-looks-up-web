@@ -1,7 +1,15 @@
 import { describe, expect, it } from 'vitest';
 
-import { BAND_INNER, planBand } from './band';
+import {
+  BAND_INNER,
+  CUT_REACH,
+  cutCovers,
+  planBand,
+  planBandSquares,
+} from './band';
 import { WORLD_SIZE } from './constants';
+import { generateWorld } from './pathNetwork';
+import { planRingCuts, type RingCut } from './ring';
 
 /** The corners of an oriented footprint. */
 function corners(
@@ -94,6 +102,62 @@ describe('scenery band', () => {
         seen.add(key);
       }
     }
+  });
+
+  it('opens 2-4 pocket squares per side without touching the corners', () => {
+    for (const seed of SEEDS) {
+      const squares = planBandSquares(seed);
+      for (let side = 0; side < 4; side++) {
+        const own = squares.filter((square) => square.side === side);
+        expect(own.length).toBeGreaterThanOrEqual(2);
+        expect(own.length).toBeLessThanOrEqual(4);
+        for (let i = 0; i < own.length; i++) {
+          const square = own[i];
+          expect(square.depth).toBeGreaterThanOrEqual(10);
+          expect(square.depth).toBeLessThanOrEqual(18);
+          expect(square.from).toBeGreaterThan(BAND_INNER + 30);
+          expect(square.to).toBeLessThan(WORLD_SIZE - BAND_INNER - 30);
+          // Adjacent squares never merge into one wide notch.
+          if (i > 0) expect(square.from).toBeGreaterThan(own[i - 1].to + 20);
+        }
+      }
+      expect(planBand(seed).squares).toEqual(squares);
+    }
+  });
+
+  it('steps the row forward over every cut ring edge', () => {
+    for (const seed of SEEDS) {
+      const { graph } = generateWorld(seed);
+      const cuts = planRingCuts(graph, seed);
+      const band = planBand(seed, cuts);
+      expect(band.cuts).toEqual(cuts);
+      for (const cut of cuts) {
+        const mid = (cut.from + cut.to) / 2;
+        // A cut building is one whose center sits past `BAND_INNER` — i.e. it
+        // has stepped out over the ring corridor the removed street ran in.
+        const filled = band.buildings.some((building) => {
+          const along = cut.side < 2 ? building.x : building.z;
+          const across =
+            cut.side === 0
+              ? building.z
+              : cut.side === 1
+                ? WORLD_SIZE - building.z
+                : cut.side === 2
+                  ? building.x
+                  : WORLD_SIZE - building.x;
+          return Math.abs(along - mid) <= 8 && across > BAND_INNER + 1;
+        });
+        expect(filled).toBe(true);
+      }
+    }
+  });
+
+  it('covers the cut corridor and nothing beside it', () => {
+    const cuts: RingCut[] = [{ side: 0, from: 90, to: 140 }];
+    expect(cutCovers(115, BAND_INNER + CUT_REACH * 0.5, cuts)).toBe(true);
+    expect(cutCovers(60, BAND_INNER + CUT_REACH * 0.5, cuts)).toBe(false);
+    // Behind the band line is always solid band, not a cut.
+    expect(cutCovers(115, BAND_INNER - 3, cuts)).toBe(false);
   });
 
   it('is deterministic per seed', () => {

@@ -338,7 +338,11 @@ export function blockCurb(seed: number, block: LayoutBlock, index: number): Bloc
  * one function, one pole line, so a cable can never end on a pole top that
  * is not there.
  */
-export function planStreetFurniture(graph: LayoutGraph, seed: number): StreetFurniture {
+export function planStreetFurniture(
+  graph: LayoutGraph,
+  seed: number,
+  isClosed?: (x: number, z: number) => boolean,
+): StreetFurniture {
   const poles: PlacedPole[] = [];
   const lamps: PlacedLamp[] = [];
   const longLamps: PlacedLongLamp[] = [];
@@ -358,6 +362,12 @@ export function planStreetFurniture(graph: LayoutGraph, seed: number): StreetFur
       for (let k = 0; k < curb.slots.length; k++) {
         const slot = curb.slots[k];
         const pole = curb.poles[k];
+        // A cut ring edge has no street to light: drop its pole and break the
+        // wire run there, so nothing hangs over the band that filled it.
+        if (isClosed?.(pole.x, pole.z)) {
+          previous = null;
+          continue;
+        }
         poles.push(pole);
 
         if (slot.lamp) {

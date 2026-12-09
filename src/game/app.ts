@@ -10,7 +10,7 @@
 
 import * as THREE from 'three';
 
-import { planBand } from '../core/band';
+import { cutCovers, planBand } from '../core/band';
 import { CollisionIndex } from '../core/collision';
 import { chunkKey, ExploredBitmap } from '../core/explored';
 import {
@@ -28,9 +28,10 @@ import {
 } from '../core/input';
 import { PlayerBody, EYE_HEIGHT } from '../core/player';
 import { planOverhead } from '../core/overhead';
-import { planBuildings, planTrees } from '../core/placement';
+import { planBuildings, planTrees, treeSpecies, treeVariant } from '../core/placement';
 import { planStreetFurniture, type StreetFurniture } from '../core/props';
 import { generateWorld, spawnPoint } from '../core/pathNetwork';
+import { applyRingCuts, planRingCuts } from '../core/ring';
 import { type SaveData, captureSave } from '../core/save';
 import { type Season, Season as SeasonEnum, seasonParams } from '../core/season';
 import { buildCity } from '../render/city';
@@ -163,13 +164,34 @@ export class Game {
     this.scene.add(sun);
 
     const { graph } = generateWorld(this.options.seed);
-    this.collision = new CollisionIndex(graph);
+    // Remove a few ring edges from the network, then let the band step forward
+    // over the corridors they leave: the outer boundary is a recessed outline
+    // (U stretches and an L corner), not four straight sides.
+    const cuts = planRingCuts(graph, this.options.seed);
+    applyRingCuts(graph, cuts);
+    const band = planBand(this.options.seed, cuts);
+    this.collision = new CollisionIndex(graph, band.squares, band.cuts);
     // The minimap reads the same graph the city is built from, so the streets
     // it draws are the streets the player walks.
     this.minimap = new MinimapHud(graph);
     const buildings = planBuildings(graph, this.options.seed);
-    const trees = planTrees(graph, this.options.seed);
-    const band = planBand(this.options.seed);
+    // Band trees (alley trees, corner groves, pocket-square trees) are part of
+    // the band plan; merge them into the tree field so they actually render.
+    const bandTrees = band.trees
+      .filter((tree) => !cutCovers(tree.x, tree.z, band.cuts, 3))
+      .map((tree, index) => ({
+        x: tree.x,
+        z: tree.z,
+        height: tree.height,
+        radius: tree.radius,
+        species: treeSpecies(tree.x, tree.z, false, index),
+        variant: treeVariant(tree.x, tree.z, index),
+        forest: false,
+      }));
+    const streetTrees = planTrees(graph, this.options.seed).filter(
+      (tree) => !cutCovers(tree.x, tree.z, band.cuts, 3),
+    );
+    const trees = [...streetTrees, ...bandTrees];
     buildCity(this.scene, {
       buildings,
       band,
@@ -179,7 +201,9 @@ export class Game {
       cardsPerCluster: quality.treeCards,
     });
     this.scene.add(this.trees.object);
-    this.furniture = planStreetFurniture(graph, this.options.seed);
+    this.furniture = planStreetFurniture(graph, this.options.seed, (x, z) =>
+      cutCovers(x, z, band.cuts, 1),
+    );
     this.props = new StreetProps(this.furniture, this.scene);
     // The cross-street layer: the cables that cross a street and the gantries
     // thrown up over it. It reads the trees off the placement plan, so it is
