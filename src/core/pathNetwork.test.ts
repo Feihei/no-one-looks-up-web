@@ -9,8 +9,10 @@ import { describe, expect, it } from 'vitest';
 import { CELL_SIZE, GRID_CELLS, PERTURB_MAX } from './constants';
 import { convexPolygonOverlapDepth, convexPolygonsInterpenetrate } from './geometry';
 import type { LayoutBlock } from './layoutGraph';
+import { BlockType } from './layoutGraph';
 import { distance } from './math';
 import {
+  MAX_BLOCK_SPAN_CELLS,
   SCENERY_BAND_CELL,
   arterialCross,
   generateWorld,
@@ -111,6 +113,33 @@ describe('world generation', () => {
       const c0 = Math.min(...cols);
       const c1 = Math.max(...cols);
       expect((r1 - r0 + 1) * (c1 - c0 + 1)).toBe(block.cells.length);
+    }
+  });
+
+  it('keeps districts at walking-block scale', () => {
+    for (const seed of SEEDS) {
+      const { graph } = generateWorld(seed);
+      for (const block of graph.blocks) {
+        if (block.isOuter) continue;
+        const rows = block.cells.map(([r]) => r);
+        const cols = block.cells.map(([, c]) => c);
+        const span = Math.max(
+          Math.max(...rows) - Math.min(...rows),
+          Math.max(...cols) - Math.min(...cols),
+        );
+        expect(
+          span + 1,
+          `block ${block.id} spans ${span + 1} cells (seed ${seed})`,
+        ).toBeLessThanOrEqual(MAX_BLOCK_SPAN_CELLS);
+        // The dense low-rise kinds are what the walker actually walks between:
+        // their blocks must stay at the 50-100 m street pitch.
+        if (block.kind === BlockType.OldCity || block.kind === BlockType.UrbanVillage) {
+          expect(
+            span + 1,
+            `${block.kind} block ${block.id} spans ${span + 1} cells (seed ${seed})`,
+          ).toBeLessThanOrEqual(2);
+        }
+      }
     }
   });
 

@@ -1,18 +1,24 @@
 /**
- * Block-first world generation (port of the Rust `src/world/path_network.rs`,
- * ADR-0002/0004).
+ * Block-first world generation (ADR-0002/0004, Web-side street layout).
  *
- * Algorithm: the map is partitioned into rectangular blocks (merged cell
- * groups — blocks are the positive shape, streets are the negative space
- * between them). Street unit edges are the grid lines between blocks, minus
- * the lines between adjacent outer-band cells (the enclosure band is never
- * crossed by streets). A complete rectangle partition plus the band rule
- * guarantees every street forms a cycle: an interior lattice vertex cannot
- * have street degree 1, and border vertices only see band-internal (excluded)
- * edges — so there are no dead ends.
+ * Algorithm: a district kind field is seeded from a dozen weighted sites
+ * (old city / village / apartment / factory / plaza / forest); every cell
+ * takes the kind of its nearest site, so kinds form contiguous districts.
+ * Each arterial quadrant is then recursively cut in two across its longer
+ * side until the rectangle fits the district's target span (old city and
+ * village 50-100 m, apartments 100-150 m, factories 150-250 m). Every cut runs
+ * the whole current rectangle, so streets are two-way by construction and
+ * deep cuts make T junctions instead of one more full-length straight road.
+ * Blocks are the positive shape, streets are the negative space between them.
+ * Street unit edges are the grid lines between blocks, minus the lines between
+ * adjacent outer-band cells (the enclosure band is never crossed by streets).
+ * A complete rectangle partition plus the band rule guarantees every street
+ * forms a cycle: an interior lattice vertex cannot have street degree 1, and
+ * border vertices only see band-internal (excluded) edges — so no dead ends.
  *
- * Determinism: a single seeded PRNG drives every decision in a fixed
- * cell-scan order, so the same seed always rebuilds the same world.
+ * Determinism: a single seeded PRNG drives the arterial cross, the lattice
+ * perturbation, the district field and the split recursion in a fixed order,
+ * so the same seed always rebuilds the same world.
  */
 
 import {
@@ -52,19 +58,6 @@ export const SCENERY_BAND_CELL = 0xffffffff;
 
 /** Lattice vertices per axis: `GRID_CELLS + 1` nodes span the cell grid. */
 export const NODES_PER_AXIS = GRID_CELLS + 1;
-
-/**
- * Type selection weights (port of the original `_assign_interior_type`).
- *
- * Interior cells: PLAZA, FOREST (edge transition only), URBAN_VILLAGE, then
- * the remaining built-up remainder split OLD_CITY / APARTMENT. The
- * per-roll probabilities are the per-CELL area targets divided by each type's
- * expected district area, because one roll claims a whole district rectangle.
- */
-const P_PLAZA_END = 0.1531;
-const P_FOREST_END = 0.2102;
-const P_VILLAGE_END = 0.332;
-const P_OLD_AREA = 0.8;
 
 /** The tier-0 arterial cross: one vertical and one horizontal main road. */
 export interface ArterialCross {
@@ -130,16 +123,15 @@ export function perturbedNodes(rng: Rng, cross: ArterialCross): Vec2[] {
  * Partitions the interior grid into a complete, non-overlapping rectangle
  * tiling.
  *
- * The interior is split into four quadrants by the arterial cross; each
- * quadrant is processed (order NW, NE, SW, SE) with the same deterministic
- * steps:
- * 0. reserve ONE factory and ONE apartment district for the whole map, each
- *    centred in its own drawn quadrant;
- * 1. take the first unassigned cell;
- * 2. offer it to a same-kind district to the left or above;
- * 3. otherwise roll a district type and grow its rectangle inside the
- *    quadrant;
- * 4. undersized fits degrade to a 1x1 OLD_CITY.
+ * 1. Seed the district kind field: weighted sites, each cell takes the kind
+ *    of its nearest site (one factory and one apartment site are guaranteed
+ *    and kept clear of the map edge and of each other).
+ * 2. Recursively cut each quadrant of the arterial cross in two across its
+ *    longer side, until the rectangle fits the local kind's target span.
+ *    Every cut runs the whole current rectangle, so it becomes a two-way
+ *    street and deeper cuts make T junctions.
+ * 3. Leaves smaller than a kind's minimum footprint degrade to old city.
+ * 4. Build one inset polygon per block from its lattice rectangle.
  */
 function partitionBlocks(
   rng: Rng,
@@ -158,12 +150,11 @@ function partitionBlocks(
   const innerEndRow = height - OUTER_BAND_CELLS;
   const innerEndCol = width - OUTER_BAND_CELLS;
 
-  // Reserved districts: one factory and one apartment for the whole map,
-  // each centred in its own drawn quadrant.
-  const [factoryReqW, factoryReqH] = districtSize(rng, BlockType.Factory);
-  const [apartmentReqW, apartmentReqH] = districtSize(rng, BlockType.Apartment);
-  const factoryQuadrant = rng.below(4);
-  const apartmentQuadrant = (factoryQuadrant + 1 + rng.below(3)) % 4;
+  // District field: a handful of seeded sites, each with a kind; every cell
+  // takes the kind of its nearest site, so kinds form contiguous districts
+  // (and the recursion below can pick a target block size per district).
+  const sites = districtSites(rng, innerStart, innerEndRow, innerEndCol);
+  const kindAt = (row: number, col: number) => kindAtCell(sites, row, col);
 
   const rowBands: [number, number][] = [
     [innerStart, cross.row],
@@ -178,124 +169,13 @@ function partitionBlocks(
     const [rowStart, rowEnd] = rowBands[rowBand];
     for (let colBand = 0; colBand < colBands.length; colBand++) {
       const [colStart, colEnd] = colBands[colBand];
-      // NW=0, NE=1, SW=2, SE=3 — the iteration order of the fill scan.
-      const quadrant = rowBand * 2 + colBand;
-      if (quadrant === factoryQuadrant) {
-        placeReservedDistrict(
-          owner,
-          width,
-          rects,
-          blocks,
-          rng,
-          BlockType.Factory,
-          factoryReqW,
-          factoryReqH,
-          4,
-          rowStart,
-          rowEnd,
-          colStart,
-          colEnd,
-        );
-      }
-      if (quadrant === apartmentQuadrant) {
-        placeReservedDistrict(
-          owner,
-          width,
-          rects,
-          blocks,
-          rng,
-          BlockType.Apartment,
-          apartmentReqW,
-          apartmentReqH,
-          2,
-          rowStart,
-          rowEnd,
-          colStart,
-          colEnd,
-        );
-      }
-      for (let row = rowStart; row < rowEnd; row++) {
-        for (let col = colStart; col < colEnd; col++) {
-          if (owner[row * width + col] !== null) continue;
-
-          // Same-kind extension: before rolling a new district, offer the free
-          // cell to a same-kind neighbour.
-          if (
-            tryExtendDistrict(owner, width, rects, blocks, row, col, rowStart, colStart, rng)
-          ) {
-            continue;
-          }
-
-          const distanceToBorder = Math.min(
-            row,
-            col,
-            height - 1 - row,
-            width - 1 - col,
-          );
-
-          // Area-aware type pick: the bigger the footprint a type would
-          // claim, the lower its probability at a fixed area quota.
-          let kind = pickDistrictKind(rng, distanceToBorder);
-
-          const [reqW, reqH] = districtSize(rng, kind);
-          let [w, h] = largestFreeRect(
-            owner,
-            width,
-            row,
-            col,
-            rowEnd,
-            colEnd,
-            reqW,
-            reqH,
-          );
-          if (w === 0) continue;
-
-          // A block smaller than its type's minimum footprint degrades to
-          // OLD_CITY (the dense low-rise filler).
-          const undersized =
-            (kind === BlockType.Apartment && (w < 2 || h < 2)) ||
-            (kind === BlockType.Factory && (w < 4 || h < 4)) ||
-            (kind === BlockType.UrbanVillage && w * h < 2);
-          if (undersized) {
-            kind = BlockType.OldCity;
-            w = 1;
-            h = 1;
-          }
-
-          const blockId = blocks.length;
-          // One draw either way, so the stream keeps one street-width draw per
-          // district regardless of kind.
-          const streetWidth =
-            kind === BlockType.UrbanVillage
-              ? rng.range(VILLAGE_STREET_WIDTH_MIN, VILLAGE_STREET_WIDTH_MAX)
-              : rng.range(STREET_WIDTH_MIN, STREET_WIDTH_MAX);
-
-          const cells: [number, number][] = [];
-          for (let r = row; r < row + h; r++) {
-            for (let c = col; c < col + w; c++) {
-              owner[r * width + c] = blockId;
-              cells.push([r, c]);
-            }
-          }
-          rects.push([row, col, row + h, col + w]);
-          blocks.push({
-            id: blockId,
-            kind,
-            cells,
-            streetWidth,
-            isOuter: false,
-            polygon: [],
-            perimeter: [],
-            edgeInsets: [],
-            children: [],
-          });
-        }
-      }
+      growQuadrant(rng, kindAt, owner, width, rects, blocks, rowStart, rowEnd, colStart, colEnd);
     }
   }
 
-  // Phase 2: with the scan done every block is final, so the inset polygons
-  // are built here from the lattice rects — one inset per unit perimeter edge.
+  // Phase 2: with the recursion done every block is final, so the inset
+  // polygons are built here from the lattice rects — one inset per unit
+  // perimeter edge.
   blocks.forEach((block, index) => {
     const [r0, c0, r1, c1] = rects[index];
     const perimeter = blockPerimeter(r0, c0, r1 - r0, c1 - c0, nodes);
@@ -323,90 +203,240 @@ function partitionBlocks(
   return { blocks, grid };
 }
 
-/**
- * Rolls a district type for one cell.
- *
- * The per-roll probabilities are the per-CELL area targets divided by each
- * type's expected district area, because one roll claims a whole district
- * rectangle rather than a single cell. FOREST is an edge transition zone, so
- * it degrades to OLD_CITY away from the border.
- */
-function pickDistrictKind(rng: Rng, distanceToBorder: number): BlockType {
-  const roll = rng.f32();
-  let kind: BlockType;
-  if (roll < P_PLAZA_END) {
-    kind = BlockType.Plaza;
-  } else if (roll < P_FOREST_END) {
-    kind = BlockType.Forest;
-  } else if (roll < P_VILLAGE_END) {
-    kind = BlockType.UrbanVillage;
-  } else {
-    const builtRoll = rng.f32();
-    kind = builtRoll < P_OLD_AREA ? BlockType.OldCity : BlockType.Apartment;
+/** Seed site of the district kind field. */
+interface DistrictSite {
+  row: number;
+  col: number;
+  kind: BlockType;
+}
+
+/** Kind shares of the district seed sites (area targets, not per-cell odds). */
+const SITE_KIND_WEIGHTS: [BlockType, number][] = [
+  [BlockType.OldCity, 0.52],
+  [BlockType.UrbanVillage, 0.24],
+  [BlockType.Apartment, 0.09],
+  [BlockType.Factory, 0.07],
+  [BlockType.Plaza, 0.05],
+  [BlockType.Forest, 0.03],
+];
+
+/** Seed sites the kind field grows from. */
+const DISTRICT_SITES = 12;
+
+/** One weighted kind roll for a seed site. */
+function pickSiteKind(rng: Rng): BlockType {
+  let roll = rng.f32();
+  for (const [kind, weight] of SITE_KIND_WEIGHTS) {
+    if (roll < weight) return kind;
+    roll -= weight;
   }
-  if (kind === BlockType.Forest && distanceToBorder > FOREST_EDGE_MAX_DISTANCE_CELLS) {
-    kind = BlockType.OldCity;
-  }
-  return kind;
+  return BlockType.OldCity;
 }
 
 /**
- * Probability that an extendable same-kind district absorbs the free cell
- * next to it. Below 1.0 so districts keep some seams between them.
+ * Places the seed sites of the kind field. One factory and one apartment are
+ * guaranteed (they are the map's landmarks); the rest are weighted rolls.
+ * Forest sites snap to the border band, matching the original edge transition.
  */
-const DISTRICT_EXTEND_PROB = 0.65;
+function districtSites(
+  rng: Rng,
+  innerStart: number,
+  innerEndRow: number,
+  innerEndCol: number,
+): DistrictSite[] {
+  const row = () => rng.rangeInt(innerStart, innerEndRow - 1);
+  const col = () => rng.rangeInt(innerStart, innerEndCol - 1);
+  const sites: DistrictSite[] = [];
+  const farEnough = (site: DistrictSite, gap: number, other: DistrictSite): boolean =>
+    Math.max(Math.abs(site.row - other.row), Math.abs(site.col - other.col)) >= gap;
+  // Factory and apartment are the map's landmarks: keep them away from the
+  // map edge and from each other so their Voronoi cells stay large enough for
+  // the minimum footprint (3x3 / 2x2) instead of degrading to old city.
+  const pushLandmark = (kind: BlockType, gapFactory: number, gapApartment: number) => {
+    let best = { row: row(), col: col(), kind };
+    for (let attempt = 0; attempt < 24; attempt++) {
+      const candidate = { row: row(), col: col(), kind };
+      const edge = Math.min(
+        candidate.row - innerStart,
+        candidate.col - innerStart,
+        innerEndRow - 1 - candidate.row,
+        innerEndCol - 1 - candidate.col,
+      );
+      const clear =
+        edge >= 3 &&
+        (sites[0] === undefined || farEnough(candidate, gapFactory, sites[0])) &&
+        (sites[1] === undefined || farEnough(candidate, gapApartment, sites[1]));
+      if (clear) {
+        best = candidate;
+        break;
+      }
+    }
+    sites.push(best);
+  };
+  pushLandmark(BlockType.Factory, 0, 0);
+  pushLandmark(BlockType.Apartment, 4, 0);
+  for (let i = sites.length; i < DISTRICT_SITES; i++) {
+    const kind = pickSiteKind(rng);
+    let siteRow = row();
+    let siteCol = col();
+    if (kind === BlockType.Forest) {
+      const band = FOREST_EDGE_MAX_DISTANCE_CELLS;
+      const side = rng.below(4);
+      if (side === 0) siteRow = rng.rangeInt(innerStart, innerStart + band - 1);
+      else if (side === 1) siteRow = rng.rangeInt(innerEndRow - band, innerEndRow - 1);
+      else if (side === 2) siteCol = rng.rangeInt(innerStart, innerStart + band - 1);
+      else siteCol = rng.rangeInt(innerEndCol - band, innerEndCol - 1);
+    }
+    // Keep the landmarks' Voronoi cells from being squeezed by a later site.
+    for (let attempt = 0; attempt < 24; attempt++) {
+      const candidate = { row: siteRow, col: siteCol, kind };
+      if (
+        farEnough(candidate, 3, sites[0]) &&
+        farEnough(candidate, 2, sites[1])
+      ) {
+        break;
+      }
+      siteRow = row();
+      siteCol = col();
+    }
+    sites.push({ row: siteRow, col: siteCol, kind });
+  }
+  return sites;
+}
 
-/** Seam width of two same-kind old-city districts: a narrow lane. */
-const OLD_CITY_SEAM_WIDTH = 4.0;
-
-/** Seam width of two same-kind forest districts: a footpath. */
-const FOREST_PATH_WIDTH = 3.0;
-
-/** Kinds whose districts may grow by absorbing adjacent free cells. */
-function extendable(kind: BlockType): boolean {
-  return (
-    kind === BlockType.UrbanVillage || kind === BlockType.Forest || kind === BlockType.OldCity
-  );
+/** Kind of the site nearest to a cell (ties keep the earlier site). */
+function kindAtCell(sites: readonly DistrictSite[], row: number, col: number): BlockType {
+  let best = sites[0];
+  let bestDistance = Infinity;
+  for (const site of sites) {
+    const dr = site.row - row;
+    const dc = site.col - col;
+    const d = dr * dr + dc * dc;
+    if (d < bestDistance) {
+      bestDistance = d;
+      best = site;
+    }
+  }
+  return best.kind;
 }
 
 /**
- * Places one reserved district centred in the given quadrant, claimed from
- * the still-empty `owner` grid before the fill scan.
+ * Recursively cuts one arterial quadrant into blocks: the recursion IS the
+ * street generator. A rectangle longer than its district's target span is cut
+ * across the longer axis at a 30-70% position; each cut runs the full width of
+ * the current rectangle, so streets are two-way by construction and deeper
+ * cuts make T junctions instead of another full-length straight road.
  */
-function placeReservedDistrict(
+function growQuadrant(
+  rng: Rng,
+  kindAt: (row: number, col: number) => BlockType,
   owner: (number | null)[],
   width: number,
   rects: [number, number, number, number][],
   blocks: LayoutBlock[],
-  rng: Rng,
-  kind: BlockType,
-  reqW: number,
-  reqH: number,
-  minSide: number,
   rowStart: number,
   rowEnd: number,
   colStart: number,
   colEnd: number,
 ): void {
-  const quadrantH = rowEnd - rowStart;
-  const quadrantW = colEnd - colStart;
-  const row = rowStart + Math.floor((quadrantH - reqH) / 2);
-  const col = colStart + Math.floor((quadrantW - reqW) / 2);
-  const [w, h] = largestFreeRect(owner, width, row, col, rowEnd, colEnd, reqW, reqH);
-  if (w < minSide || h < minSide) return;
+  const stack: [number, number, number, number][] = [[rowStart, colStart, rowEnd, colEnd]];
+  while (stack.length > 0) {
+    const [r0, c0, r1, c1] = stack.pop()!;
+    const rows = r1 - r0;
+    const cols = c1 - c0;
+    const kind = leafKind(kindAt(r0 + (rows >> 1), c0 + (cols >> 1)), r0, c0, r1, c1);
+    const target = blockSpanTarget(kind, rng);
+    if (rows <= target && cols <= target) {
+      emitBlock(rng, owner, width, rects, blocks, kind, r0, c0, r1, c1);
+      continue;
+    }
+    const splitCols = cols > rows || (cols === rows && rng.bool(0.5));
+    if (splitCols) {
+      const cut = c0 + splitOffset(rng, cols);
+      stack.push([r0, c0, r1, cut], [r0, cut, r1, c1]);
+    } else {
+      const cut = r0 + splitOffset(rng, rows);
+      stack.push([r0, c0, cut, c1], [cut, c0, r1, c1]);
+    }
+  }
+}
 
-  const blockId = blocks.length;
-  const streetWidth = rng.range(STREET_WIDTH_MIN, STREET_WIDTH_MAX);
+/** A cut strictly inside `span` cells, biased to the 30-70% band. */
+function splitOffset(rng: Rng, span: number): number {
+  const raw = Math.round(span * rng.range(0.3, 0.7));
+  return Math.min(span - 1, Math.max(1, raw));
+}
+
+/** Target maximum side (cells) of a kind: the block pitch streets aim for. */
+function blockSpanTarget(kind: BlockType, rng: Rng): number {
+  switch (kind) {
+    case BlockType.OldCity:
+    case BlockType.UrbanVillage:
+      // 50-100 m: one or two lattice cells.
+      return rng.bool(0.5) ? 1 : 2;
+    case BlockType.Apartment:
+      return rng.rangeInt(2, 3);
+    case BlockType.Factory:
+      return rng.rangeInt(3, 5);
+    case BlockType.Plaza:
+      return rng.bool(0.5) ? 1 : 2;
+    case BlockType.Forest:
+      return rng.rangeInt(2, 3);
+    default:
+      return 2;
+  }
+}
+
+/**
+ * Final kind of a leaf. Types with a minimum footprint degrade to old city
+ * when the recursion landed on a smaller rectangle, and forests only survive
+ * in the border transition band.
+ */
+function leafKind(kind: BlockType, r0: number, c0: number, r1: number, c1: number): BlockType {
+  const rows = r1 - r0;
+  const cols = c1 - c0;
+  const distanceToBorder = Math.min(
+    r0,
+    c0,
+    GRID_CELLS - 1 - (r1 - 1),
+    GRID_CELLS - 1 - (c1 - 1),
+  );
+  if (kind === BlockType.Forest && distanceToBorder > FOREST_EDGE_MAX_DISTANCE_CELLS) {
+    return BlockType.OldCity;
+  }
+  if (kind === BlockType.Factory && (rows < 3 || cols < 3)) return BlockType.OldCity;
+  if (kind === BlockType.Apartment && (rows < 2 || cols < 2)) return BlockType.OldCity;
+  return kind;
+}
+
+/** Creates one leaf block and claims its cells in the ownership grid. */
+function emitBlock(
+  rng: Rng,
+  owner: (number | null)[],
+  width: number,
+  rects: [number, number, number, number][],
+  blocks: LayoutBlock[],
+  kind: BlockType,
+  r0: number,
+  c0: number,
+  r1: number,
+  c1: number,
+): void {
+  const streetWidth =
+    kind === BlockType.UrbanVillage
+      ? rng.range(VILLAGE_STREET_WIDTH_MIN, VILLAGE_STREET_WIDTH_MAX)
+      : rng.range(STREET_WIDTH_MIN, STREET_WIDTH_MAX);
+  const id = blocks.length;
   const cells: [number, number][] = [];
-  for (let r = row; r < row + h; r++) {
-    for (let c = col; c < col + w; c++) {
-      owner[r * width + c] = blockId;
+  for (let r = r0; r < r1; r++) {
+    for (let c = c0; c < c1; c++) {
+      owner[r * width + c] = id;
       cells.push([r, c]);
     }
   }
-  rects.push([row, col, row + h, col + w]);
+  rects.push([r0, c0, r1, c1]);
   blocks.push({
-    id: blockId,
+    id,
     kind,
     cells,
     streetWidth,
@@ -419,130 +449,22 @@ function placeReservedDistrict(
 }
 
 /**
- * Tries to absorb the free cell `(row, col)` into a same-kind district to
- * its left or above. Only rectangle-preserving extensions are taken.
+ * Absolute block span cap, in cells: the factory's largest footprint. The
+ * per-kind target above is tighter; this is the outer bound the tests pin.
  */
-function tryExtendDistrict(
-  owner: (number | null)[],
-  width: number,
-  rects: [number, number, number, number][],
-  blocks: LayoutBlock[],
-  row: number,
-  col: number,
-  rowStart: number,
-  colStart: number,
-  rng: Rng,
-): boolean {
-  // Candidate A: the block to the left, extended east.
-  const leftId =
-    col > colStart ? owner[row * width + col - 1] : null;
-  const left =
-    leftId !== null &&
-    extendable(blocks[leftId].kind) &&
-    (() => {
-      const [r0, , r1, c1] = rects[leftId];
-      if (!(row >= r0 && row < r1 && col === c1)) return false;
-      for (let r = r0; r < r1; r++) if (owner[r * width + col] !== null) return false;
-      return true;
-    })()
-      ? leftId
-      : null;
+export const MAX_BLOCK_SPAN_CELLS = 5;
 
-  // Candidate B: the block above, extended south.
-  const upId = row > rowStart ? owner[(row - 1) * width + col] : null;
-  const up =
-    upId !== null &&
-    extendable(blocks[upId].kind) &&
-    (() => {
-      const [, c0, r1, c1] = rects[upId];
-      if (!(col >= c0 && col < c1 && row === r1)) return false;
-      for (let c = c0; c < c1; c++) if (owner[row * width + c] !== null) return false;
-      return true;
-    })()
-      ? upId
-      : null;
-
-  // A cell can have both a left and an up district — pick one with a coin flip.
-  let chosen: number;
-  if (left !== null && up !== null) {
-    chosen = rng.bool(0.5) ? left : up;
-  } else if (left !== null) {
-    chosen = left;
-  } else if (up !== null) {
-    chosen = up;
-  } else {
-    return false;
-  }
-  if (!rng.bool(DISTRICT_EXTEND_PROB)) return false;
-
-  const [r0, c0, r1, c1] = rects[chosen];
-  // The strip the validated candidate claims: east (rows r0..r1 at col) or
-  // south (cols c0..c1 at row).
-  const east = row >= r0 && row < r1 && col === c1;
-  const strip: [number, number][] = [];
-  if (east) {
-    for (let r = r0; r < r1; r++) strip.push([r, col]);
-  } else {
-    for (let c = c0; c < c1; c++) strip.push([row, c]);
-  }
-  for (const [r, c] of strip) {
-    owner[r * width + c] = chosen;
-    blocks[chosen].cells.push([r, c]);
-  }
-  rects[chosen] = [r0, c0, Math.max(r1, row + 1), Math.max(c1, col + 1)];
-  return true;
-}
-
-/**
- * Largest rectangle (cols <= `reqW`, rows <= `reqH`) that fits at
- * `(row, col)` inside the quadrant scan range and is entirely unassigned.
- */
-function largestFreeRect(
-  owner: readonly (number | null)[],
-  width: number,
-  row: number,
-  col: number,
-  endRow: number,
-  endCol: number,
-  reqW: number,
-  reqH: number,
-): [number, number] {
-  let bestW = 0;
-  let bestH = 0;
-  let bestArea = 0;
-  const maxH = Math.min(reqH, endRow - row);
-  const maxW = Math.min(reqW, endCol - col);
-  for (let h = maxH; h >= 1; h--) {
-    for (let w = maxW; w >= 1; w--) {
-      if (w * h <= bestArea) break;
-      let fits = true;
-      for (let r = row; r < row + h && fits; r++) {
-        for (let c = col; c < col + w; c++) {
-          if (owner[r * width + c] !== null) {
-            fits = false;
-            break;
-          }
-        }
-      }
-      if (fits) {
-        bestW = w;
-        bestH = h;
-        bestArea = w * h;
-      }
-    }
-  }
-  return [bestW, bestH];
-}
+/** Seam width of two same-kind forest districts: a footpath. */
+const FOREST_PATH_WIDTH = 3.0;
 
 /**
  * Seam width between two blocks facing each other across a lattice line: the
- * average of the two street widths, except same-kind village/old-city/forest
+ * average of the two street widths, except same-kind village and forest
  * districts, whose seam is downgraded to a narrow lane.
  */
 function seamWidth(a: LayoutBlock, b: LayoutBlock): number {
   if (a.kind === b.kind) {
     if (a.kind === BlockType.UrbanVillage) return Math.min(a.streetWidth, b.streetWidth);
-    if (a.kind === BlockType.OldCity) return OLD_CITY_SEAM_WIDTH;
     if (a.kind === BlockType.Forest) return FOREST_PATH_WIDTH;
   }
   return (a.streetWidth + b.streetWidth) * 0.5;
@@ -599,28 +521,6 @@ function edgeInset(
     return seamWidth(blocks[id], blocks[index]) * 0.5;
   }
   return half;
-}
-
-/** District footprint per type. Draws `(cols, rows)` in that fixed order. */
-function districtSize(rng: Rng, kind: BlockType): [number, number] {
-  switch (kind) {
-    case BlockType.Apartment: {
-      const side = rng.bool(0.5) ? 2 : 3;
-      return [side, side];
-    }
-    case BlockType.Factory: {
-      const side = rng.bool(0.5) ? 4 : 5;
-      return [side, side];
-    }
-    case BlockType.OldCity:
-      return [rng.rangeInt(1, 2), rng.rangeInt(1, 2)];
-    case BlockType.UrbanVillage:
-      return [rng.rangeInt(1, 2), rng.rangeInt(2, 3)];
-    case BlockType.Forest:
-      return [rng.rangeInt(2, 3), rng.rangeInt(2, 3)];
-    case BlockType.Plaza:
-      return [1, 1];
-  }
 }
 
 /** Node position by lattice coordinates. */
