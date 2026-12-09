@@ -14,6 +14,12 @@ uniform sampler2D uSceneDepth;
 uniform sampler2D uCloud;
 uniform sampler2D uSkyLut;
 uniform sampler2D uSunLut;
+uniform sampler2D uHillRidge;
+uniform vec3 uHillPeak;
+uniform vec3 uHillNear;
+uniform vec3 uHillMid;
+uniform vec3 uHillFar;
+uniform vec3 uHillAirlight;
 
 uniform mat4 uInvViewProj;
 uniform vec3 uCameraPos;
@@ -126,6 +132,34 @@ void main() {
   // rather than by its own half-res silhouette: that keeps the edge of every
   // building crisp and leaves no bright rim along it.
   vec3 color = geometry + (1.0 - coverage) * (sky * cloud.a + cloud.rgb);
+
+  // The distant hills: three concentric ridge bands 640-840 m out, ported from
+  // the Bevy build's `hills.rs`. A band follows the camera, so its bearing
+  // relative to the eye is fixed and the ridge can be read from the view ray
+  // alone. The row holds each layer's profile (R/G/B); `uHillPeak` is that
+  // layer's peak as the sine of its elevation, so a ray is inside a band when
+  // it points below that band's ridge.
+  //
+  // The Bevy bands are flat unlit colours, which reads as a cardboard ring: the
+  // sky is warm toward the sun and cool away from it, and one tint cannot be
+  // right in every bearing. So the terrain tint gets the air in front of it
+  // added back -- the sky at this bearing, at horizon height, times a small
+  // in-scattering coefficient (farther layers take more). That is aerial
+  // perspective: the ridges stay darker than the sky, but pick up its hue and
+  // brightness around the ring, warm on the sun side and cool on the other.
+  vec3 ridge = texture(uHillRidge, vec2(equirectUv(dir).x, 0.5)).rgb;
+  vec3 air = texture(uSkyLut, equirectUv(normalize(vec3(dir.x, 0.035, dir.z)))).rgb;
+  vec3 nearC = uHillNear + air * uHillAirlight.x;
+  vec3 midC = uHillMid + air * uHillAirlight.y;
+  vec3 farC = uHillFar + air * uHillAirlight.z;
+  vec3 hill = farC;
+  hill = mix(hill, midC, step(dir.y, ridge.g * uHillPeak.y));
+  hill = mix(hill, nearC, step(dir.y, ridge.r * uHillPeak.x));
+  float hillMask = step(dir.y, ridge.b * uHillPeak.z);
+  // Opaque and 640-840 m away: in front of the clouds, behind the scene's
+  // silhouette (so only the uncovered fraction of the pixel takes the hill).
+  color = mix(color, hill, hillMask * (1.0 - coverage));
+
   color *= uExposure;
   // The tonemap works on linear radiance; the sRGB encode happens in the
   // blit, after the temporal resolve.

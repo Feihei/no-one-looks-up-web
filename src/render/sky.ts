@@ -20,6 +20,7 @@
 
 import * as THREE from 'three';
 
+import { HILL_LAYERS, HILL_TEXELS, bakeHillRidge } from '../core/hills';
 import { environmentRadiance } from './environment';
 import atmosphereGlsl from './shaders/atmosphere.glsl?raw';
 import noiseGlsl from './shaders/noise.glsl?raw';
@@ -423,6 +424,24 @@ export class SkyRenderer {
       depthWrite: false,
     });
 
+    // The distant hills are painted into the sky by the resolve pass: a band
+    // follows the camera, so its bearing relative to the eye never changes and
+    // the ridge can be read straight off the view direction. One row holds all
+    // three layers' profiles (R/G/B), sampled around the compass.
+    const hillRidge = new THREE.DataTexture(
+      bakeHillRidge(),
+      HILL_TEXELS,
+      1,
+      THREE.RGBAFormat,
+      THREE.UnsignedByteType,
+    );
+    hillRidge.wrapS = THREE.RepeatWrapping;
+    hillRidge.wrapT = THREE.ClampToEdgeWrapping;
+    hillRidge.minFilter = THREE.LinearFilter;
+    hillRidge.magFilter = THREE.LinearFilter;
+    hillRidge.generateMipmaps = false;
+    hillRidge.needsUpdate = true;
+
     this.resolveMat = new THREE.RawShaderMaterial({
       glslVersion: THREE.GLSL3,
       vertexShader: FULLSCREEN_VERT,
@@ -433,6 +452,39 @@ export class SkyRenderer {
         uCloud: { value: this.cloudRT.texture },
         uSkyLut: { value: this.skyMsRT.texture },
         uSunLut: { value: this.sunLutRT.texture },
+        uHillRidge: { value: hillRidge },
+        // Each band's peak as the sine of its elevation: peak / radius.
+        uHillPeak: {
+          value: new THREE.Vector3(
+            HILL_LAYERS[0].peak / HILL_LAYERS[0].radius,
+            HILL_LAYERS[1].peak / HILL_LAYERS[1].radius,
+            HILL_LAYERS[2].peak / HILL_LAYERS[2].radius,
+          ),
+        },
+        uHillNear: {
+          value: new THREE.Vector3(
+            HILL_LAYERS[0].tint[0],
+            HILL_LAYERS[0].tint[1],
+            HILL_LAYERS[0].tint[2],
+          ),
+        },
+        uHillMid: {
+          value: new THREE.Vector3(
+            HILL_LAYERS[1].tint[0],
+            HILL_LAYERS[1].tint[1],
+            HILL_LAYERS[1].tint[2],
+          ),
+        },
+        uHillFar: {
+          value: new THREE.Vector3(
+            HILL_LAYERS[2].tint[0],
+            HILL_LAYERS[2].tint[1],
+            HILL_LAYERS[2].tint[2],
+          ),
+        },
+        // How much of the sky at the hill's bearing is added back as aerial
+        // perspective. Farther layers sit behind more air.
+        uHillAirlight: { value: new THREE.Vector3(0.016, 0.024, 0.034) },
         uInvViewProj: { value: new THREE.Matrix4() },
         uCameraPos: { value: new THREE.Vector3() },
         uCameraForward: { value: new THREE.Vector3() },
