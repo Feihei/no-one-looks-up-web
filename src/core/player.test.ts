@@ -73,7 +73,7 @@ describe('player body', () => {
     const body = new PlayerBody();
     expect(body.walkSpeed).toEqual(DEFAULT_WALK_SPEED);
     for (let i = 0; i < 20; i++) body.adjustSpeed(1);
-    expect(body.walkSpeed).toEqual(MAX_WALK_SPEED);
+    expect(body.walkSpeed).toBeCloseTo(MAX_WALK_SPEED, 6);
     for (let i = 0; i < 40; i++) body.adjustSpeed(-1);
     expect(Math.abs(body.walkSpeed - MIN_WALK_SPEED)).toBeLessThan(1e-6);
     expect(SPEED_STEP).toBeCloseTo(0.1);

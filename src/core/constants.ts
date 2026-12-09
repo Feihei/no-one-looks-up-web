@@ -51,9 +51,9 @@ export const CHUNK_AHEAD = 4;
 export const CHUNK_BEHIND = 2;
 
 /** Player walk speed range, in m/s. */
-export const WALK_SPEED_MIN = 1.2;
-export const WALK_SPEED_MAX = 2.0;
-export const WALK_SPEED_DEFAULT = 1.5;
+export const WALK_SPEED_MIN = 2.0;
+export const WALK_SPEED_MAX = 5.0;
+export const WALK_SPEED_DEFAULT = 3.0;
 
 /** Horizontal view limit, in degrees. */
 export const VIEW_YAW_LIMIT_DEG = 10;

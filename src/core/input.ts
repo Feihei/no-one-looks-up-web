@@ -11,7 +11,7 @@ export const MOVE_BACKWARD = 'KeyS';
 export const TURN_LEFT = 'KeyA';
 export const TURN_RIGHT = 'KeyD';
 
-/** Walk speed (in-game adjustable, 1.2-2.0 m/s; no sprint, no jump). */
+/** Walk speed (in-game adjustable, 2.0-5.0 m/s; no sprint, no jump). */
 export const SPEED_UP = 'KeyE';
 export const SPEED_DOWN = 'KeyQ';
 

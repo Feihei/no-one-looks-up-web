@@ -39,7 +39,7 @@
 | `W` / `S` | 前进 / 后退 |
 | `A` / `D` | 左转 / 右转（60°/s） |
 | 鼠标 | 只控制俯仰（22.55°–60°），不改变朝向 |
-| `E` / `Q` | 加速 / 减速（1.2–2.0 m/s，步进 0.1） |
+| `E` / `Q` | 加速 / 减速（2.0–5.0 m/s，步进 0.1） |
 | `M` | 小地图开关 |
 | `1`–`4` | 换季（开发快捷键，游戏中直接生效） |
 
@@ -75,7 +75,7 @@
 | 语言 | TypeScript（strict 全开） |
 | 地图 | 0.8 km × 0.8 km，16 × 16 格，格边 50 m；生成一次，全城合批 |
 | 视高 | 1.65 m；无跳跃、无奔跑、无 FOV 变化 |
-| 步速 | 1.2–2.0 m/s（默认 1.5），加速 8 m/s²，60°/s 转身 |
+| 步速 | 2.0–5.0 m/s（默认 3.0），加速 8 m/s²，60°/s 转身 |
 | 视角 | 仰角 22.55°–60°，横向 ±10° |
 | 后期 | 保色相 ACES、曝光 1.5、时域 resolve、aerial perspective |
 | 画质档 | low / medium / high（march 20 / 32 / 56 步，march 分辨率 0.34 / 0.42 / 0.5，像素比 1 / 1.25 / 1.5） |
@@ -263,7 +263,7 @@ Desktop:
 | `W` / `S` | Walk forward / back |
 | `A` / `D` | Turn left / right (60°/s) |
 | Mouse | Pitch only (22.55°–60°); does not steer |
-| `E` / `Q` | Faster / slower (1.2–2.0 m/s, steps of 0.1) |
+| `E` / `Q` | Faster / slower (2.0–5.0 m/s, steps of 0.1) |
 | `M` | Toggle the minimap |
 | `1`–`4` | Switch season (developer shortcut; takes effect mid-walk) |
 
@@ -299,7 +299,7 @@ Main menu: type a seed → pick a season → start walking. The save is written 
 | **Language** | TypeScript, all strict flags on |
 | **Map** | 0.8 km × 0.8 km, 16 × 16 cells of 50 m; generated once, whole city merged |
 | **Eye height** | 1.65 m; no jump, no sprint, no FOV change |
-| **Walk speed** | 1.2–2.0 m/s (1.5 default), 8 m/s² acceleration, 60°/s turn |
+| **Walk speed** | 2.0–5.0 m/s (3.0 default), 8 m/s² acceleration, 60°/s turn |
 | **View** | Pitch 22.55°–60°, ±10° sideways |
 | **Post** | Hue-preserving ACES, exposure 1.5, temporal resolve, aerial perspective |
 | **Quality tiers** | low / medium / high (march 20 / 32 / 56 steps, march resolution 0.34 / 0.42 / 0.5, pixel ratio 1 / 1.25 / 1.5) |

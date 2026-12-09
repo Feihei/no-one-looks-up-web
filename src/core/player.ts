@@ -12,7 +12,7 @@
  * - First person, forever looking up: pitch is clamped to 22.55-60°.
  * - The body turns with A/D at a fixed rate; the camera adds a small ±10°
  *   yaw offset so glancing sideways never turns the body.
- * - No jump, no sprint, no FOV change; walking speed 1.2-2.0 m/s adjustable
+ * - No jump, no sprint, no FOV change; walking speed 2.0-5.0 m/s adjustable
  *   in game, with acceleration so starting/stopping is not instant.
  */
 
@@ -25,9 +25,9 @@ const DEG = Math.PI / 180;
 export const EYE_HEIGHT = 1.65;
 
 /** Walking speed bounds and step. */
-export const MIN_WALK_SPEED = 1.2;
-export const MAX_WALK_SPEED = 2.0;
-export const DEFAULT_WALK_SPEED = 1.5;
+export const MIN_WALK_SPEED = 2.0;
+export const MAX_WALK_SPEED = 5.0;
+export const DEFAULT_WALK_SPEED = 3.0;
 export const SPEED_STEP = 0.1;
 
 /** Acceleration towards the target speed (m/s²). */
