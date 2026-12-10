@@ -14,7 +14,7 @@
 import * as THREE from 'three';
 
 import type { BandBuilding, BandContent } from '../core/band';
-import { BAYS_PER_TILE, FLOORS_PER_TILE, WEAR_VARIANTS, facadeTexture, type FacadeMaps } from './facadeTexture';
+import { BAYS_PER_TILE, FLOORS_PER_TILE, WEAR_VARIANTS, facadeTexture, plasterPatch, type FacadeMaps } from './facadeTexture';
 import { type FacadeStyle, facadeDims, facadeVariant } from '../core/facade';
 import { type PlacedBuilding } from '../core/placement';
 import {
@@ -545,6 +545,12 @@ function pushGable(
  * It goes into the **facade** buffer, not the roof's: the roof shell is kept
  * closed (every edge has a partner), and a strip lying on a face is open at
  * every edge by nature.
+ *
+ * The facade buffer shares the wall's emissive map, and emissive light
+ * ignores the vertex tint, so the band's UVs must stay off every lit pane.
+ * They sample one patch of bare plaster (`plasterPatch` of the style) whose
+ * emissive texels are always black; UVs spread across the whole tile once
+ * dotted the rake edges with warm specks.
  */
 function pushGableTrim(
   builder: MeshBuilder,
@@ -552,6 +558,7 @@ function pushGableTrim(
   rise: number,
   height: number,
   frame: Frame,
+  patch: { u: number; v: number; size: number },
 ): void {
   const halfDepth = volume.depth * 0.5;
   const eave = halfDepth * (1 + 2 * GABLE_EAVE);
@@ -570,7 +577,12 @@ function pushGableTrim(
         corner(side * end, 0, ridge - BARGE_WIDTH),
         corner(side * end, flank * eave, height - BARGE_WIDTH),
         normal,
-        ROOF_UV,
+        [
+          [patch.u, patch.v],
+          [patch.u + patch.size, patch.v],
+          [patch.u + patch.size, patch.v + patch.size],
+          [patch.u, patch.v + patch.size],
+        ],
       );
     }
   }
@@ -841,6 +853,7 @@ export function buildCityGeometry(plan: CityPlan): CityGeometry {
             roofRise(profile, volume.roofVariant),
             snappedHeight(volume, dims),
             frameOf(volume),
+            plasterPatch(style),
           );
         }
         builder.tint = [1, 1, 1];

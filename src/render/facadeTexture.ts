@@ -107,6 +107,50 @@ function hasWindow(spec: WindowSpec, bay: number, floor: number): boolean {
 }
 
 /**
+ * A patch of bare plaster, in tile UVs, that no window opening reaches: the
+ * corner margin between the tile edge and the first window's reveal, shrunk
+ * to half its width for safety. Geometry that shares the facade material but
+ * is not a wall — the gable's bargeboard band — samples this patch. The
+ * emissive map is black there; any UV that crosses a lit pane glows through
+ * the geometry however dark its vertex tint, which once dotted the rake
+ * edges with warm specks. `paneRects` and `city.test.ts` hold the patch
+ * clear of every opening.
+ */
+export function plasterPatch(style: FacadeStyle): { u: number; v: number; size: number } {
+  const spec = WINDOWS[style];
+  const reveal = 2; // the dark frame drawn around each opening
+  const marginX = (BAY_PX * (1 - spec.width)) / 2 - reveal - 2;
+  const marginY = Math.min(FLOOR_PX * spec.top, FLOOR_PX * (1 - spec.bottom)) - reveal - 2;
+  const side = Math.max(Math.min(marginX, marginY) * 0.5, 2);
+  return { u: (side * 0.5) / TILE_PX, v: 1 - side / TILE_PX, size: side / TILE_PX };
+}
+
+/**
+ * Every window opening of a style, its reveal frame included, in tile UVs.
+ * The canvas uploads flipped, so v runs from the canvas bottom up; a rect at
+ * canvas rows [y, y + h] spans v ∈ [1 − (y + h)/TILE_PX, 1 − y/TILE_PX].
+ */
+export function paneRects(style: FacadeStyle): { u: number; v: number; w: number; h: number }[] {
+  const spec = WINDOWS[style];
+  const panes: { u: number; v: number; w: number; h: number }[] = [];
+  for (let bay = 0; bay < BAYS_PER_TILE; bay++) {
+    for (let floor = 0; floor < FLOORS_PER_TILE; floor++) {
+      const w = BAY_PX * spec.width;
+      const h = FLOOR_PX * (spec.bottom - spec.top);
+      const x = bay * BAY_PX + (BAY_PX - w) * 0.5 - 2;
+      const y = floor * FLOOR_PX + FLOOR_PX * spec.top - 2;
+      panes.push({
+        u: x / TILE_PX,
+        v: 1 - (y + h + 4) / TILE_PX,
+        w: (w + 4) / TILE_PX,
+        h: (h + 4) / TILE_PX,
+      });
+    }
+  }
+  return panes;
+}
+
+/**
  * Draws one facade tile: the wall, the window bands and their panes.
  *
  * The tile is laid out with the floor band's ceiling at the top of the cell,

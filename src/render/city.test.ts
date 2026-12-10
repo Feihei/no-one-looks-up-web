@@ -23,12 +23,14 @@ import * as THREE from 'three';
 
 import { BlockType } from '../core/layoutGraph';
 import { type PlacedBuilding } from '../core/placement';
+import { type FacadeStyle } from '../core/facade';
 import { PARAPET_WALL, RIDGE_CAP, roofProfile, roofRise, roofTeeth } from '../core/roof';
 import { Season, seasonParams } from '../core/season';
 import { STAIR_REACH } from '../core/stair';
 import { planBuildingProps } from '../core/buildingProps';
 import { buildBuildingPropsGeometry } from './buildingProps';
 import { buildCityGeometry, type CityPlan, type RoofSurface } from './city';
+import { paneRects, plasterPatch } from './facadeTexture';
 import { ROOF_TILE_METERS } from './roofTexture';
 
 /** One building of every style, at a few angles. */
@@ -518,5 +520,87 @@ describe('the facade props', () => {
       (t) => t.shading.y > 0.999 && Math.abs(centre(t).x - (building.x + along)) <= 0.46,
     );
     expect(up.length).toBeGreaterThanOrEqual(12);
+  });
+});
+
+describe('the bargeboard band', () => {
+  const STYLES: FacadeStyle[] = ['old_city', 'apartment', 'factory', 'urban_village'];
+
+  // The band lies in the facade buffer, whose emissive map glows on its own;
+  // emissive ignores the vertex tint, so a UV that crosses a lit pane glows
+  // through the band however dark the band is tinted. The band therefore
+  // samples one patch of bare plaster.
+  it('samples a plaster patch no window opening reaches', () => {
+    for (const style of STYLES) {
+      const patch = plasterPatch(style);
+      for (const pane of paneRects(style)) {
+        const overlaps =
+          patch.u < pane.u + pane.w &&
+          pane.u < patch.u + patch.size &&
+          patch.v < pane.v + pane.h &&
+          pane.v < patch.v + pane.h;
+        expect(overlaps, style).toBe(false);
+      }
+    }
+  });
+
+  // The old band spread its UVs across the whole tile: over a band a hair
+  // wide, that magnifies the texture hundreds of times past the wall's own
+  // rhythm -- and crossed every lit pane on the way.
+  it('never magnifies the tile past the wall rhythm', () => {
+    const city = buildCityGeometry(plan(BUILDINGS));
+    for (const facade of city.facades) {
+      const uv = facade.geometry.getAttribute('uv');
+      const position = facade.geometry.getAttribute('position');
+      const index = facade.geometry.index!;
+      for (let t = 0; t < index.count; t += 3) {
+        const us: number[] = [];
+        const vs: number[] = [];
+        const xs: number[] = [];
+        const ys: number[] = [];
+        const zs: number[] = [];
+        for (let k = 0; k < 3; k++) {
+          const vertex = index.getX(t + k);
+          us.push(uv.getX(vertex));
+          vs.push(uv.getY(vertex));
+          xs.push(position.getX(vertex));
+          ys.push(position.getY(vertex));
+          zs.push(position.getZ(vertex));
+        }
+        const span = (a: number[]) => Math.max(...a) - Math.min(...a);
+        const uvArea = span(us) * span(vs);
+        const worldArea = Math.max(span(xs) * span(ys), span(xs) * span(zs), span(ys) * span(zs));
+        expect(uvArea, `${facade.style} triangle ${t / 3}`).toBeLessThanOrEqual(worldArea * 0.08 + 1e-9);
+      }
+    }
+  });
+
+  // A band-sized UV footprint belongs to the bargeboard alone, and it must
+  // sit on the plaster patch -- not on some other quiet-looking corner that
+  // a future window layout may light up.
+  it('draws every tight-UV triangle on the plaster patch', () => {
+    const city = buildCityGeometry(plan(BUILDINGS));
+    let bands = 0;
+    for (const facade of city.facades) {
+      const patch = plasterPatch(facade.style);
+      const uv = facade.geometry.getAttribute('uv');
+      const index = facade.geometry.index!;
+      for (let t = 0; t < index.count; t += 3) {
+        const us: number[] = [];
+        const vs: number[] = [];
+        for (let k = 0; k < 3; k++) {
+          const vertex = index.getX(t + k);
+          us.push(uv.getX(vertex));
+          vs.push(uv.getY(vertex));
+        }
+        const span = (a: number[]) => Math.max(...a) - Math.min(...a);
+        if (span(us) > 0.05 || span(vs) > 0.05) continue;
+        bands++;
+        const inside = (value: number, low: number, high: number) => value >= low - 1e-6 && value <= high + 1e-6;
+        for (const u of us) expect(inside(u, patch.u, patch.u + patch.size), `${facade.style} u`).toBe(true);
+        for (const v of vs) expect(inside(v, patch.v, patch.v + patch.size), `${facade.style} v`).toBe(true);
+      }
+    }
+    expect(bands).toBeGreaterThan(0);
   });
 });
