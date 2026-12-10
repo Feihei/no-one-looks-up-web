@@ -27,6 +27,7 @@ import {
 } from '../core/buildingProps';
 import { type FacadeStyle } from '../core/facade';
 import { BlockType } from '../core/layoutGraph';
+import { planStairStorey } from '../core/stair';
 import { FixtureMesh } from './fixtureMesh';
 
 /** The dark fixture metal. */
@@ -61,18 +62,44 @@ const BALCONY_SLAB = 0.12;
 /** The balcony's depth (m). */
 const BALCONY_DEPTH = 1.0;
 
-/** The external stair: steps per 3 m storey. */
-const STAIR_STEPS = 14;
-/** The rise per step (m): exactly 3.0 / 14, so the flight tops out at a storey. */
-const STAIR_RISE = 3.0 / STAIR_STEPS;
-/** The run per step (m): the tread depth the flight steals from the lane. */
-const STAIR_RUN = 0.11;
-/** The half width of the flight (m): a 0.9 m stair, one person wide. */
-const STAIR_HALF = 0.45;
-/** The handrail height above each tread (m). */
-const STAIR_RAIL = 0.85;
-/** The handrail thickness (m). */
-const STAIR_RAIL_T = 0.05;
+/**
+ * The 外挂楼梯's treads, a shade lighter than its frame: worn plank or
+ * open steel grating against the darker stringers.
+ */
+const STAIR_TREAD_TINT: [number, number, number] = [0.052, 0.05, 0.047];
+
+/**
+ * One storey of the 外挂楼梯.
+ *
+ * The members come from `src/core/stair.ts`, planned once in the prop's own
+ * frame: a flight out to a landing, a flight back to the wall, the landings
+ * and a continuous handrail. All this does is write each member into the
+ * city's fixture buffer in the street frame -- which is the building's frame
+ * mirrored, so the winding follows the mirror.
+ */
+function pushStair(mesh: FixtureMesh, prop: BuildingProp): void {
+  const [width, top, topmost] = prop.size;
+  const frame = Math.min(0.9, Math.max(0.6, width)) / 0.9;
+  const members = planStairStorey({
+    top,
+    ground: Math.abs(prop.base) < 1e-6,
+    topmost: topmost > 0.5,
+  });
+  const frameColor = mesh.color;
+  for (const member of members) {
+    // The treads are the surface the eye reads as the stair; the rest is cage.
+    mesh.color = member.part === 'tread' ? STAIR_TREAD_TINT : frameColor;
+    if (member.kind === 'box') {
+      mesh.addBox(
+        [member.min[0] * frame, member.min[1], member.min[2]],
+        [member.max[0] * frame, member.max[1], member.max[2]],
+      );
+    } else {
+      mesh.addPrism(member.section, member.x0 * frame, member.x1 * frame);
+    }
+  }
+  mesh.color = frameColor;
+}
 
 /** The facade style of a block type, or null for the walkable ones. */
 function styleOf(kind: BlockType): FacadeStyle | null {
@@ -182,22 +209,7 @@ function pushProp(
       mesh.setFrame(origin, along, street);
       mesh.mirrored = true;
       mesh.color = prop.variant ? FIXTURE_RUSTED : FIXTURE_DARK;
-      // A solid stepped mass: each tread's box spans from the wall out to its
-      // own leading edge, stacked one rise band above the last.
-      for (let i = 0; i < STAIR_STEPS; i++) {
-        const y0 = i * STAIR_RISE;
-        const z1 = (i + 1) * STAIR_RUN;
-        mesh.addBox([-STAIR_HALF, y0, 0], [STAIR_HALF, y0 + STAIR_RISE, z1]);
-        // The handrails: a thin stepped band on both open sides.
-        mesh.addBox(
-          [-STAIR_HALF, y0, z1 - STAIR_RAIL_T],
-          [-STAIR_HALF + STAIR_RAIL_T, y0 + STAIR_RISE + STAIR_RAIL, z1],
-        );
-        mesh.addBox(
-          [STAIR_HALF - STAIR_RAIL_T, y0, z1 - STAIR_RAIL_T],
-          [STAIR_HALF, y0 + STAIR_RISE + STAIR_RAIL, z1],
-        );
-      }
+      pushStair(mesh, prop);
       break;
     }
     case 'ac_unit': {

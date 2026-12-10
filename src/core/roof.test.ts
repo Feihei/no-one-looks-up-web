@@ -13,14 +13,19 @@ import { describe, expect, it } from 'vitest';
 
 import { WALL_TINT, type FacadeStyle } from './facade';
 import {
+  BARGE_WIDTH,
   GABLE_EAVE,
+  GABLE_END_OVERHANG,
   PARAPET_WALL,
+  deckTint,
   luminance,
+  parapetTint,
   roofProfile,
   roofRise,
   roofTeeth,
   roofTint,
 } from './roof';
+import { srgbToLinear } from './facade';
 
 const STYLES: FacadeStyle[] = ['old_city', 'apartment', 'factory', 'urban_village'];
 
@@ -91,9 +96,28 @@ describe('the roof profiles', () => {
   it('keeps every roof darker than its own wall', () => {
     // A roof as bright as its wall merges the two and the building loses its
     // top: at dusk the roofline is the silhouette.
+    //
+    // Both tints are compared as the linear reflectances the shader
+    // multiplies with. The walls are written in sRGB and the roofs in
+    // linear, and comparing the two as they are written let a roof three
+    // times brighter than its wall pass this test.
     for (const style of STYLES) {
-      expect(luminance(roofTint(style))).toBeLessThan(luminance(WALL_TINT[style]));
+      expect(luminance(roofTint(style))).toBeLessThan(luminance(srgbToLinear(WALL_TINT[style])));
+      expect(luminance(deckTint(style))).toBeLessThanOrEqual(luminance(roofTint(style)));
+      expect(luminance(parapetTint(style))).toBeLessThanOrEqual(luminance(srgbToLinear(WALL_TINT[style])));
     }
+  });
+
+  it('keeps the roof surfaces in one dusk band', () => {
+    // The four styles' roofs follow their walls (the factory walls are by far
+    // the darkest), but they stay one family: not an order of magnitude apart.
+    const values = STYLES.map((style) => luminance(roofTint(style)));
+    expect(Math.max(...values) / Math.min(...values)).toBeLessThan(5);
+    // The gable's trim stays an absolute size on every house.
+    expect(GABLE_END_OVERHANG).toBeGreaterThan(0);
+    expect(GABLE_END_OVERHANG).toBeLessThan(0.3);
+    expect(BARGE_WIDTH).toBeGreaterThan(0.05);
+    expect(BARGE_WIDTH).toBeLessThan(0.35);
   });
 
   it('gives the four roofs different colours', () => {

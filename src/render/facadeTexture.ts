@@ -9,17 +9,21 @@
  *
  * The window geometry comes from the Rust build's per-style table: the window
  * width as a fraction of the bay, its vertical band inside the floor, the
- * number of panes and the share of blank and lit bays.
+ * number of panes and the share of blank bays.
+ *
+ * Which panes are lit, by what lamp and how brightly is decided in
+ * `src/core/facade.ts` (`litPane`), once for both maps: the albedo and the
+ * emissive tile are drawn in separate passes and have to agree pane by pane.
  */
 
 import * as THREE from 'three';
 
 import {
   GLASS_TINT,
-  LIT_ALBEDO_TINT,
-  LIT_TINT,
   type FacadeStyle,
   WALL_TINT,
+  litAlbedo,
+  litPane,
 } from '../core/facade';
 
 /** Bays per texture tile. */
@@ -45,15 +49,13 @@ interface WindowSpec {
   panes: number;
   /** Fraction of bays with no window. */
   blank: number;
-  /** Fraction of panes lit from inside. */
-  lit: number;
 }
 
 const WINDOWS: Record<FacadeStyle, WindowSpec> = {
-  old_city: { width: 0.45, top: 0.25, bottom: 0.7, panes: 2, blank: 0.22, lit: 0.42 },
-  urban_village: { width: 0.42, top: 0.28, bottom: 0.74, panes: 2, blank: 0.3, lit: 0.46 },
-  apartment: { width: 0.66, top: 0.25, bottom: 0.75, panes: 3, blank: 0.1, lit: 0.34 },
-  factory: { width: 0.88, top: 0.3, bottom: 0.735, panes: 9, blank: 0.04, lit: 0.16 },
+  old_city: { width: 0.45, top: 0.25, bottom: 0.7, panes: 2, blank: 0.22 },
+  urban_village: { width: 0.42, top: 0.28, bottom: 0.74, panes: 2, blank: 0.3 },
+  apartment: { width: 0.66, top: 0.25, bottom: 0.75, panes: 3, blank: 0.1 },
+  factory: { width: 0.88, top: 0.3, bottom: 0.735, panes: 9, blank: 0.04 },
 };
 
 /** The wall colour of each style, in sRGB. */
@@ -61,13 +63,6 @@ const WALL = WALL_TINT;
 
 /** The dark glass of an unlit window, in sRGB. */
 const GLASS = GLASS_TINT;
-/** The warm light of a lit window, in sRGB. */
-const LIT = LIT_TINT;
-/**
- * The albedo of a lit pane, a dimmed LIT: the pane's glow is carried by the
- * emissive map, so the albedo only keeps the pane from reading as a hole.
- */
-const LIT_ALBEDO = LIT_ALBEDO_TINT;
 
 /** A small deterministic hash, so the same style always looks the same. */
 function hash2(x: number, y: number): number {
@@ -76,11 +71,39 @@ function hash2(x: number, y: number): number {
   return ((h ^ (h >>> 13)) >>> 0) / 4294967296;
 }
 
-function rgb(color: [number, number, number], alpha = 1): string {
+function rgb(color: readonly [number, number, number], alpha = 1): string {
   const r = Math.round(Math.min(1, color[0]) * 255);
   const g = Math.round(Math.min(1, color[1]) * 255);
   const b = Math.round(Math.min(1, color[2]) * 255);
   return `rgba(${r},${g},${b},${alpha})`;
+}
+
+/** A colour scaled by a brightness, clamped to what a canvas can hold. */
+function scaled(color: readonly [number, number, number], level: number): [number, number, number] {
+  return [Math.min(1, color[0] * level), Math.min(1, color[1] * level), Math.min(1, color[2] * level)];
+}
+
+/** The rectangle of one pane of a window, in texture pixels. */
+function paneRect(
+  spec: WindowSpec,
+  bay: number,
+  floor: number,
+  pane: number,
+): { x: number; y: number; w: number; h: number } {
+  const w = BAY_PX * spec.width;
+  const h = FLOOR_PX * (spec.bottom - spec.top);
+  const paneW = w / spec.panes;
+  return {
+    x: bay * BAY_PX + (BAY_PX - w) * 0.5 + pane * paneW + 1,
+    y: floor * FLOOR_PX + FLOOR_PX * spec.top + 1,
+    w: paneW - 2,
+    h: h - 2,
+  };
+}
+
+/** Whether a bay of a floor has a window at all. */
+function hasWindow(spec: WindowSpec, bay: number, floor: number): boolean {
+  return hash2(bay * 4 + floor, floor * 7 + bay) >= spec.blank;
 }
 
 /**
@@ -93,8 +116,8 @@ function rgb(color: [number, number, number], alpha = 1): string {
  * lit panes painted, so the dusk walls stay silhouette-dark while the lit
  * windows glow on their own.
  *
- * `wear` (0-1) weathers the tile: the wall darkens, the grime deepens and
- * the lit fraction drops, so a block does not read as one sticker repeated.
+ * `wear` (0-1) weathers the tile: the wall darkens, the grime deepens and the
+ * lit fraction drops, so a block does not read as one sticker repeated.
  */
 function drawTile(
   ctx: CanvasRenderingContext2D,
@@ -110,21 +133,20 @@ function drawTile(
   ctx.fillRect(0, 0, TILE_PX, TILE_PX);
 
   if (emissive) {
-    const lit = spec.lit * (1 - 0.35 * wear);
     for (let bay = 0; bay < BAYS_PER_TILE; bay++) {
       for (let floor = 0; floor < FLOORS_PER_TILE; floor++) {
-        const roll = hash2(bay * 4 + floor, floor * 7 + bay);
-        if (roll < spec.blank) continue;
-        const w = BAY_PX * spec.width;
-        const h = FLOOR_PX * (spec.bottom - spec.top);
-        const wx = bay * BAY_PX + (BAY_PX - w) * 0.5;
-        const wy = floor * FLOOR_PX + FLOOR_PX * spec.top;
-        const paneW = w / spec.panes;
-        for (let p = 0; p < spec.panes; p++) {
-          if (hash2(bay * 31 + floor, p * 17 + 5) < lit) {
-            ctx.fillStyle = rgb(LIT, 0.92);
-            ctx.fillRect(wx + p * paneW + 1, wy + 1, paneW - 2, h - 2);
-          }
+        if (!hasWindow(spec, bay, floor)) continue;
+        for (let pane = 0; pane < spec.panes; pane++) {
+          const light = litPane(style, wear, bay, floor, pane);
+          if (!light) continue;
+          const { x, y, w, h } = paneRect(spec, bay, floor, pane);
+          // The room is brighter towards its ceiling: a flat pane reads as
+          // a sticker, a gradient as a volume behind the glass.
+          const glow = ctx.createLinearGradient(0, y, 0, y + h);
+          glow.addColorStop(0, rgb(scaled(light.lamp.color, light.level)));
+          glow.addColorStop(1, rgb(scaled(light.lamp.color, light.level * 0.78)));
+          ctx.fillStyle = glow;
+          ctx.fillRect(x, y, w, h);
         }
       }
     }
@@ -143,15 +165,12 @@ function drawTile(
 
   for (let bay = 0; bay < BAYS_PER_TILE; bay++) {
     for (let floor = 0; floor < FLOORS_PER_TILE; floor++) {
-      const roll = hash2(bay * 4 + floor, floor * 7 + bay);
-      const x = bay * BAY_PX;
-      const y = floor * FLOOR_PX;
-      if (roll < spec.blank) continue;
+      if (!hasWindow(spec, bay, floor)) continue;
 
       const w = BAY_PX * spec.width;
       const h = FLOOR_PX * (spec.bottom - spec.top);
-      const wx = x + (BAY_PX - w) * 0.5;
-      const wy = y + FLOOR_PX * spec.top;
+      const wx = bay * BAY_PX + (BAY_PX - w) * 0.5;
+      const wy = floor * FLOOR_PX + FLOOR_PX * spec.top;
 
       // The reveal: a darker frame around the opening.
       ctx.fillStyle = 'rgba(0,0,0,0.35)';
@@ -160,13 +179,14 @@ function drawTile(
       ctx.fillStyle = rgb(GLASS);
       ctx.fillRect(wx, wy, w, h);
 
-      // The panes, some of them lit.
+      // The panes, some of them lit -- the same ones the emissive map glows.
       const paneW = w / spec.panes;
       for (let p = 0; p < spec.panes; p++) {
-        const lit = hash2(bay * 31 + floor, p * 17 + 5) < spec.lit;
-        if (lit) {
-          ctx.fillStyle = rgb(LIT_ALBEDO, 0.92);
-          ctx.fillRect(wx + p * paneW + 1, wy + 1, paneW - 2, h - 2);
+        const light = litPane(style, wear, bay, floor, p);
+        if (light) {
+          const { x, y, w: pw, h: ph } = paneRect(spec, bay, floor, p);
+          ctx.fillStyle = rgb(scaled(litAlbedo(light.lamp.color), light.level), 0.92);
+          ctx.fillRect(x, y, pw, ph);
         }
         // The mullion between the panes.
         ctx.fillStyle = rgb(wall, 0.9);

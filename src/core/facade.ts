@@ -80,6 +80,168 @@ export const LIT_TINT: [number, number, number] = [0.95, 0.72, 0.38];
  */
 export const LIT_ALBEDO_TINT: [number, number, number] = [0.32, 0.25, 0.15];
 
+/** The share of a lit pane's colour that its albedo keeps. */
+const LIT_ALBEDO_SHARE = 0.34;
+
+/** One lamp behind a window: a colour temperature and the sRGB it reads as. */
+export interface LampColor {
+  /**
+   * The nominal colour temperature in kelvin, or 0 for the blue flicker of
+   * a television set.
+   */
+  readonly kelvin: number;
+  /** The colour, in sRGB, with its brightest channel at 1. */
+  readonly color: readonly [number, number, number];
+}
+
+/**
+ * The lamps a lit window can be hiding, from the tungsten bulb to the
+ * television.
+ *
+ * One colour for every window is the one thing that gives a procedural
+ * facade away: a street where every room is lit the same yellow reads as a
+ * texture, because real rooms are lit by whatever their occupant bought --
+ * tungsten, a fluorescent tube, a white LED, a screen. Each colour is
+ * normalised to its brightest channel, so the temperature and the brightness
+ * are two independent draws.
+ */
+export const LAMP_COLORS: readonly LampColor[] = [
+  { kelvin: 2700, color: [1.0, 0.72, 0.38] },
+  { kelvin: 3200, color: [1.0, 0.8, 0.55] },
+  { kelvin: 4500, color: [1.0, 0.91, 0.8] },
+  { kelvin: 6500, color: [0.9, 0.94, 1.0] },
+  { kelvin: 0, color: [0.55, 0.74, 1.0] },
+];
+
+/** The index of the television in `LAMP_COLORS`. */
+export const TV_LAMP = 4;
+
+/**
+ * How often each lamp lights a window of a style, in the order of
+ * `LAMP_COLORS`.
+ *
+ * Homes are mostly tungsten-warm, and the newer the building the more cool
+ * white creeps in; a workshop is lit by tubes and mercury lamps, so the
+ * factory is the one style whose windows are mostly cool.
+ */
+export const LAMP_MIX: Record<FacadeStyle, readonly number[]> = {
+  old_city: [0.52, 0.22, 0.15, 0.09, 0.02],
+  urban_village: [0.42, 0.2, 0.21, 0.11, 0.06],
+  apartment: [0.36, 0.22, 0.22, 0.15, 0.05],
+  factory: [0.12, 0.1, 0.42, 0.36, 0],
+};
+
+/**
+ * The lamp behind a lit window of a style, drawn by a roll in [0, 1).
+ *
+ * The roll is the style's own, so the same roll lights a shophouse warm and
+ * a workshop cool.
+ */
+export function lampOf(style: FacadeStyle, roll: number): LampColor {
+  const mix = LAMP_MIX[style];
+  let threshold = 0;
+  for (let i = 0; i < mix.length; i++) {
+    threshold += mix[i];
+    if (roll < threshold) return LAMP_COLORS[i];
+  }
+  return LAMP_COLORS[LAMP_COLORS.length - 1];
+}
+
+/**
+ * The albedo of a lit pane: its lamp's colour, dimmed to the lit pane's
+ * floor. The emissive map carries the glow; the albedo keeps the pane from
+ * reading as a hole.
+ */
+export function litAlbedo(color: readonly [number, number, number]): [number, number, number] {
+  return [color[0] * LIT_ALBEDO_SHARE, color[1] * LIT_ALBEDO_SHARE, color[2] * LIT_ALBEDO_SHARE];
+}
+
+/** How much of the light behind a window reaches the street. */
+export interface PaneLight {
+  /** The lamp in the room. */
+  readonly lamp: LampColor;
+  /**
+   * How bright the pane glows, from 0 to 1: a bare bulb, a lamp behind a
+   * curtain and a screen across the room do not read the same.
+   */
+  readonly level: number;
+}
+
+/** The share of a style's windows that are lit from inside, before wear. */
+export const LIT_SHARE: Record<FacadeStyle, number> = {
+  old_city: 0.42,
+  urban_village: 0.46,
+  apartment: 0.34,
+  factory: 0.16,
+};
+
+/**
+ * The share of a lit room's panes that are really lit.
+ *
+ * Below 1 on purpose: a wardrobe, a curtain or a partition leaves one pane
+ * of a window dark while the room behind it is on, and a window whose panes
+ * all switch together is one of the tells of a lit-window texture.
+ */
+export const LIT_PANE_SHARE = 0.84;
+
+/** The share of lit rooms behind a curtain. */
+const CURTAIN_SHARE = 0.2;
+
+/** A small deterministic hash, so the same window is always lit the same. */
+function paneHash(x: number, y: number): number {
+  let h = Math.imul(x + 1, 0x9e3779b1) ^ Math.imul(y + 1, 0x85ebca77);
+  h = Math.imul(h ^ (h >>> 15), 0x2545f491);
+  return ((h ^ (h >>> 13)) >>> 0) / 4294967296;
+}
+
+/**
+ * What lights one pane of a window, or null when the pane is dark.
+ *
+ * The window is addressed by its cell in the texture tile -- bay, floor and
+ * pane -- and nothing else, so the albedo and the emissive maps, which are
+ * drawn separately, agree on every pane. They used to decide lit-ness on
+ * their own, and on a worn tile the albedo lit more panes than the emissive
+ * did: windows that read as lit without glowing.
+ *
+ * One window is one room: its panes share a lamp and a brightness, and only
+ * some of them show it.
+ */
+export function litPane(
+  style: FacadeStyle,
+  wear: number,
+  bay: number,
+  floor: number,
+  pane: number,
+): PaneLight | null {
+  // The room is on or off: one draw for the whole window.
+  if (paneHash(bay * 13 + floor * 5, floor * 11 + 3) >= LIT_SHARE[style] * (1 - 0.35 * wear)) return null;
+  // Some of its panes face a dark corner of the room.
+  if (paneHash(bay * 31 + floor, pane * 17 + 5) >= LIT_PANE_SHARE) return null;
+  const lamp = lampOf(style, paneHash(bay * 7 + floor, floor * 3 + 11));
+  const room = 0.74 + 0.26 * paneHash(bay + floor * 2, floor * 5 + 1);
+  const paneLevel = 0.9 + 0.1 * paneHash(bay * 3, pane + floor);
+  const curtain = paneHash(bay * 17 + floor * 3, floor * 7 + 13) < CURTAIN_SHARE ? 0.55 : 1;
+  // A screen is the dimmest light in a room, and the only blue one: at full
+  // brightness a row of them turned the facades into a wall of blue tiles.
+  const screen = lamp.kelvin === 0 ? 0.55 : 1;
+  return { lamp, level: room * paneLevel * curtain * screen };
+}
+
+/**
+ * An sRGB colour as the linear reflectance the renderer multiplies with.
+ *
+ * The palette above is written in sRGB, because that is what a colour
+ * picked by eye is; a vertex colour is handed to the shader as it stands,
+ * which means linear. Comparing the two without this conversion is how the
+ * roofs once ended up three times brighter than their own walls while the
+ * test that was meant to catch it passed.
+ */
+export function srgbToLinear(color: readonly [number, number, number]): [number, number, number] {
+  const channel = (c: number): number =>
+    c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+  return [channel(color[0]), channel(color[1]), channel(color[2])];
+}
+
 const DIMS: Record<FacadeStyle, FacadeDims> = {
   // 2.0 m bays: a 0.9 m casement with a 1.1 m pier, the rhythm of a shophouse
   // row. 4-6 m modules snap to 4.0 or 6.0 m (2 or 3 bays).

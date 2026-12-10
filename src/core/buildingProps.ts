@@ -39,6 +39,7 @@ import { BlockType } from './layoutGraph';
 import { facadeDims, type FacadeStyle } from './facade';
 import { SAWTOOTH_PITCH } from './roof';
 import { Rng } from './rng';
+import { STAIR_HALF } from './stair';
 
 /** What a facade or rooftop prop is. */
 export type BuildingPropKind =
@@ -50,7 +51,7 @@ export type BuildingPropKind =
   | 'downspout'
   /** 阳台: a slab and railing on an apartment facade. */
   | 'balcony'
-  /** 外挂楼梯: one floor-flight of a steep external stair. */
+  /** 外挂楼梯: one storey of a steel stair zigzagging up the facade. */
   | 'external_stair'
   /** 水箱: a roof water tank. */
   | 'water_tank'
@@ -96,6 +97,16 @@ export const AC_DEPTH = 0.3;
 export const APARTMENT_AC_CAP = 14;
 /** Cap on AC condensers per 城中村 house. */
 export const VILLAGE_AC_CAP = 6;
+
+/** The half width of an 外挂楼梯 and the shape of one of its storeys: `src/core/stair.ts`. */
+export { STAIR_HALF } from './stair';
+
+/** How many 城中村 houses of two storeys or more carry an external stair. */
+export const STAIR_CHANCE = 0.2;
+/** How many of those stand mid-frontage instead of against a party wall. */
+export const STAIR_CENTRE_CHANCE = 0.4;
+/** How many of those run on up to the roof deck instead of stopping at a door. */
+export const STAIR_TO_ROOF_CHANCE = 0.55;
 
 /** The facade style of a block type, or null for the walkable ones. */
 function styleOf(kind: BlockType): FacadeStyle | null {
@@ -436,20 +447,45 @@ export function planBuildingProps(building: PropBuilding): BuildingProp[] {
           variant: 0,
         });
       }
-      // 外挂楼梯: a steep steel flight hugging the facade, one per storey.
-      if (rng.f32() < 0.45) {
+      // 外挂楼梯: a steel stair zigzagging up the facade. Not every house
+      // has one, and the ones that do do not all look the same: it hugs a
+      // party wall or sits mid-frontage, and it runs on up to the roof deck
+      // or stops at the top floor's door.
+      //
+      // The first roll is the one that decides: nearly half the houses used
+      // to carry a stair, every one of them at a facade end and every one of
+      // them all the way to the roof, so a lane read as a row of identical
+      // stair towers.
+      if (floors >= 2 && rng.f32() < STAIR_CHANCE) {
         const side = rng.f32() < 0.5 ? 1 : -1;
         const variant = rng.f32() < rustChance ? 1 : 0;
-        const u = side * (l * 0.5 - 0.55);
-        for (let floor = 0; floor < floors; floor++) {
+        const centre = l >= 4.2 && rng.f32() < STAIR_CENTRE_CHANCE;
+        const u = centre ? 0 : side * (l * 0.5 - STAIR_HALF - 0.1);
+        const flights = rng.f32() < STAIR_TO_ROOF_CHANCE
+          ? floors
+          : 1 + Math.floor(rng.f32() * (floors - 1));
+        const top = flights * dims.floor;
+        for (let floor = 0; floor < flights; floor++) {
           push({
             kind: 'external_stair',
             along: u,
             across: face,
-            base: floor * 3.0,
-            size: [1, 1, 1],
+            base: floor * dims.floor,
+            // The width of the stair and the height its frame reaches: the
+            // ground storey's columns are built up to the top of the whole
+            // stair, which a single storey cannot know on its own. The last
+            // entry says whether no storey sits above this one.
+            size: [STAIR_HALF * 2, top, floor === flights - 1 ? 1 : 0],
             variant,
           });
+        }
+        // Nothing else hangs where the stair lands: an awning or a
+        // condenser inside the stair cage is a prop drawn through a prop.
+        const half = STAIR_HALF + 0.1;
+        for (let i = props.length - 1; i >= 0; i--) {
+          const prop = props[i];
+          if (prop.kind !== 'awning' && prop.kind !== 'ac_unit') continue;
+          if (Math.abs(prop.along - u) < half + prop.size[0] * 0.5) props.splice(i, 1);
         }
       }
       break;

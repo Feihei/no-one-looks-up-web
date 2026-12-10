@@ -112,14 +112,51 @@ describe('the building props', () => {
     }
   });
 
-  it('stacks one stair flight per storey', () => {
-    for (const building of row(BlockType.UrbanVillage, 12, 7, 8, 9)) {
-      const stairs = planBuildingProps(building).filter((p) => p.kind === 'external_stair');
-      if (stairs.length === 0) continue;
-      // The flights are one per storey, each one starting a storey higher.
-      expect(stairs.length).toBe(Math.round(building.height / 3.0));
-      for (let i = 0; i < stairs.length; i++) {
-        expect(stairs[i].base).toBeCloseTo(i * 3.0, 6);
+  it('gives the stair to some houses and never to a single-storey one', () => {
+    // Nearly half the houses used to carry a stair, so a lane read as a row
+    // of stair towers. It is a fixture some houses have, not a feature of
+    // the style -- and a one-storey house has nothing for it to climb to.
+    const houses = row(BlockType.UrbanVillage, 90, 7, 8, 9);
+    const withStair = houses.filter((b) => planBuildingProps(b).some((p) => p.kind === 'external_stair'));
+    const share = withStair.length / houses.length;
+    expect(share).toBeGreaterThan(0.08);
+    expect(share).toBeLessThan(0.35);
+    for (const house of row(BlockType.UrbanVillage, 30, 7, 8, 3)) {
+      expect(planBuildingProps(house).some((p) => p.kind === 'external_stair')).toBe(false);
+    }
+  });
+
+  it('varies the stair from house to house', () => {
+    // Position, and how far it climbs: a row of stairs that all hug the same
+    // party wall and all run to the roof is one stair repeated.
+    const stairs = row(BlockType.UrbanVillage, 90, 7, 8, 12)
+      .map((b) => ({ b, flights: planBuildingProps(b).filter((p) => p.kind === 'external_stair') }))
+      .filter((s) => s.flights.length > 0);
+    const floors = 4;
+    const heights = new Set(stairs.map((s) => s.flights.length));
+    // Some run on to the roof deck, some stop at a door below it.
+    expect(heights.has(floors)).toBe(true);
+    expect([...heights].some((h) => h < floors)).toBe(true);
+    // Some stand against a party wall, some in the middle of the frontage.
+    const fromEnd = stairs.map((s) => Math.abs(s.b.width * 0.5) - Math.abs(s.flights[0].along));
+    expect(fromEnd.some((d) => d < 0.6)).toBe(true);
+    expect(fromEnd.some((d) => d > 1.5)).toBe(true);
+
+    for (const { b, flights } of stairs) {
+      // Every stair starts on the ground and its storeys stack without a gap.
+      const bases = flights.map((f) => f.base).sort((x, y) => x - y);
+      expect(bases[0]).toBeCloseTo(0, 6);
+      for (let i = 1; i < bases.length; i++) {
+        expect(bases[i] - bases[i - 1]).toBeCloseTo(3.0, 6);
+      }
+      expect(bases.length).toBeLessThanOrEqual(floors);
+      // One stair, one line: every storey stands over the same spot.
+      for (const flight of flights) expect(flight.along).toBeCloseTo(flights[0].along, 6);
+
+      // Nothing else hangs inside the stair cage.
+      for (const prop of planBuildingProps(b)) {
+        if (prop.kind !== 'awning' && prop.kind !== 'ac_unit') continue;
+        expect(Math.abs(prop.along - flights[0].along)).toBeGreaterThan(0.5 + prop.size[0] * 0.5);
       }
     }
   });
