@@ -114,16 +114,12 @@
         background: rgba(10, 10, 16, 0.72);
         text-align: center;
       }
-      .title {
-        font-size: 17px;
-        letter-spacing: 0.16em;
-        line-height: 1.9;
-      }
-      .subtitle {
-        margin-top: 6px;
-        font-size: 11px;
-        letter-spacing: 0.24em;
-        color: #8b8378;
+      /* The handwritten title art (white ink on transparent, 1.96:1). */
+      .title-art {
+        display: block;
+        width: 100%;
+        height: auto;
+        margin: 0 auto;
       }
       .row {
         margin-top: 22px;
@@ -243,8 +239,11 @@
     <div id="boot">loading…</div>
     <div id="menu" class="hidden">
       <div class="panel">
-        <div class="title">即使独自漫步你也很少看天</div>
-        <div class="subtitle">NO ONE LOOKS UP EVEN ALONE</div>
+        <img
+          class="title-art"
+          src="./title.png"
+          alt="即使独自漫步你也很少看天 / No One Looks Up Even Alone"
+        />
         <div class="row" id="seasons"></div>
         <div class="seedrow">
           种子 SEED
