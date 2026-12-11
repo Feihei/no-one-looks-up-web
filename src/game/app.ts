@@ -422,9 +422,9 @@ export class Game {
         this.body.yaw,
         this.explored,
       );
-      // A season swap bakes its leaf geometry a few batches per frame; this
-      // is a no-op unless a swap is in flight.
-      this.trees.update();
+      // Places the trees for this frame (per-instance frustum cull + distance
+      // tier), then bakes a few batches if a season swap is in flight.
+      this.trees.update(this.camera);
 
       // The gyroscope drives the view while the look area is idle: a drag
       // always wins, and it suspends the tilt for a moment afterwards.

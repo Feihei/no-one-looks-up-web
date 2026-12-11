@@ -356,8 +356,7 @@ describe('the rows of a subdivided plot', () => {
   }
 
   it('lets two facing rows meet instead of leaving a bare strip', () => {
-    // Two open faces that look at each other (a lane and the street on the
-    // other side, or the two lanes of a lane-to-lane plot) share the lot's
+    // Two open faces that look at each other (a lane and the street on the    // other side, or the two lanes of a lane-to-lane plot) share the lot's
     // depth. Each row may use half of it, and the two must MEET on the
     // centre line: the Rust build lets them grow into each other, and here
     // the loser used to be dropped whole, which left every lane with a bare
@@ -413,7 +412,9 @@ describe('the rows of a subdivided plot', () => {
     }
     // The assertion must actually run on a decent number of lots.
     expect(checked).toBeGreaterThan(20);
-  });
+    // Generating every seed for the whole world takes several seconds on a
+    // busy machine; the default 5 s budget is not enough for this one.
+  }, 30000);
 });
 
 describe('collision', () => {

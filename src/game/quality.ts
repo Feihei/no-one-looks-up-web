@@ -41,7 +41,7 @@ const TIERS: Record<QualityTier, QualitySettings> = {
     marchScale: 0.42,
     pixelRatio: 1.25,
     resolutionScale: 1,
-    treeCards: 4,
+    treeCards: 3,
   },
   high: {
     // 56 steps: below this the march's detail weight (detailWeight(dt) drops
@@ -53,7 +53,7 @@ const TIERS: Record<QualityTier, QualitySettings> = {
     marchScale: 0.5,
     pixelRatio: 1.5,
     resolutionScale: 1,
-    treeCards: 6,
+    treeCards: 4,
   },
 };
 
