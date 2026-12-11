@@ -198,6 +198,47 @@ export class FixtureMesh {
     }
   }
 
+  /**
+   * Adds a cylinder band between two radii, standing from `y0` to `y1`.
+   *
+   * Stacked bands make the cooling tower's shell: a wide base, a narrow waist
+   * and a flared crown. `addCylinder` is the constant-radius case but always
+   * stands on the ground, which a shed's deck is not.
+   */
+  addCylinderBand(
+    cx: number,
+    cz: number,
+    rx0: number,
+    rz0: number,
+    rx1: number,
+    rz1: number,
+    y0: number,
+    y1: number,
+    segments = 10,
+  ): void {
+    const lower: [number, number, number][] = [];
+    const upper: [number, number, number][] = [];
+    for (let i = 0; i < segments; i++) {
+      const angle = (i / segments) * Math.PI * 2;
+      const dx = Math.cos(angle);
+      const dz = Math.sin(angle);
+      lower.push([cx + dx * rx0, y0, cz + dz * rz0]);
+      upper.push([cx + dx * rx1, y1, cz + dz * rz1]);
+    }
+    for (let i = 0; i < segments; i++) {
+      const j = (i + 1) % segments;
+      this.quadLocal(lower[j], lower[i], upper[i], upper[j]);
+    }
+    // The cap on top, and the one at the band's base.
+    const up: [number, number, number] = [0, 1, 0];
+    const down: [number, number, number] = [0, -1, 0];
+    for (let i = 0; i < segments; i++) {
+      const j = (i + 1) % segments;
+      this.triLocal([cx, y1, cz], upper[j], upper[i], up);
+      this.triLocal([cx, y0, cz], lower[i], lower[j], down);
+    }
+  }
+
   /** Adds a triangle in local coordinates, with an explicit normal. */
   private triLocal(
     a: [number, number, number],

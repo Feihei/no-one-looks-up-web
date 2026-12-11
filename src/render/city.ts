@@ -27,14 +27,11 @@ import {
   parapetTint,
   roofProfile,
   roofRise,
-  roofTeeth,
   roofTint,
-  skylightTint,
-  type RoofProfile,
 } from '../core/roof';
 import { type SeasonParams } from '../core/season';
 import { buildBuildingPropsGeometry } from './buildingProps';
-import { ROOF_TILE_METERS, roofSeamTexture, roofTileTexture } from './roofTexture';
+import { ROOF_TILE_METERS, roofTileTexture } from './roofTexture';
 
 /** The world the city is built from. */
 export interface CityPlan {
@@ -226,10 +223,10 @@ const ROOF_UV: [number, number][] = [
  * city's roofs still cost one mesh: the groups only decide which material a
  * face is drawn with.
  */
-export type RoofSurface = 'tile' | 'metal' | 'glass' | 'deck' | 'gable' | 'parapet';
+export type RoofSurface = 'tile' | 'deck' | 'gable' | 'parapet';
 
 /** Every roof surface, in the order the roof mesh's material groups follow. */
-const ROOF_SURFACES: readonly RoofSurface[] = ['tile', 'metal', 'glass', 'deck', 'gable', 'parapet'];
+const ROOF_SURFACES: readonly RoofSurface[] = ['tile', 'deck', 'gable', 'parapet'];
 
 /** The roof builders of a city, one per surface, created on first use. */
 class RoofBuilders {
@@ -482,7 +479,7 @@ function pushGable(
   // The ridge cap: the row of tiles folded over the ridge, a little darker
   // than the slopes it covers. It hangs over the ridge, so it is a closed
   // box: an open one would break the shell the closure test holds.
-  const cap = roofs.get('metal');
+  const cap = roofs.get('tile');
   cap.tint = builderTint(volume, roofTint(volume.style), 0.75);
   cap.box(
     corner(0, 0, 0), along, out,
@@ -658,96 +655,6 @@ function pushParapet(
 }
 
 /**
- * The 锯齿 sawtooth: wedge teeth repeating along the frontage.
- *
- * The teeth cut the skyline into the zigzag that reads as a factory, and the
- * valley floor between them stays closed, so a walker looking up sees a roof
- * and not the sky through a gap.
- */
-function pushSawtooth(
-  roofs: RoofBuilders,
-  volume: Volume,
-  profile: RoofProfile,
-  rise: number,
-  height: number,
-  frame: Frame,
-): void {
-  const halfWidth = volume.width * 0.5;
-  const halfDepth = volume.depth * 0.5;
-  const { corner, along, out } = frame;
-  const { count, width } = roofTeeth(profile, volume.width);
-  const slope = Math.hypot(width, rise);
-
-  // The valley floor: the deck the teeth stand on.
-  const deck = roofs.get('deck');
-  deck.tint = builderTint(volume, deckTint(volume.style), 1);
-  deck.quad(
-    corner(-halfWidth, halfDepth, height),
-    corner(halfWidth, halfDepth, height),
-    corner(halfWidth, -halfDepth, height),
-    corner(-halfWidth, -halfDepth, height),
-    new THREE.Vector3(0, 1, 0),
-    ROOF_UV,
-  );
-
-  const metal = roofs.get('metal');
-  metal.tint = builderTint(volume, roofTint(volume.style), 1);
-  const glass = roofs.get('glass');
-  glass.tint = builderTint(volume, skylightTint(), 1);
-
-  for (let i = 0; i < count; i++) {
-    const low = -halfWidth + i * width;
-    const high = low + width;
-    const top = height + rise;
-    // The seams run down the slope: u across the depth, v up the slope.
-    const uv = (a: number, o: number): [number, number] =>
-      [(o + halfDepth) / ROOF_TILE_METERS, ((a - low) / width) * slope / ROOF_TILE_METERS];
-
-    // The slope, rising from the tooth's low edge towards the glazed face.
-    metal.quad(
-      corner(low, -halfDepth, height),
-      corner(low, halfDepth, height),
-      corner(high, halfDepth, top),
-      corner(high, -halfDepth, top),
-      new THREE.Vector3().addScaledVector(along, -rise).add(new THREE.Vector3(0, width, 0)).normalize(),
-      [uv(low, -halfDepth), uv(low, halfDepth), uv(high, halfDepth), uv(high, -halfDepth)],
-    );
-    // The glazed vertical face at the tooth's high edge: the shed's
-    // northlight, a dark glass rather than a sheet of the roof.
-    glass.quad(
-      corner(high, halfDepth, height),
-      corner(high, -halfDepth, height),
-      corner(high, -halfDepth, top),
-      corner(high, halfDepth, top),
-      along,
-      ROOF_UV,
-    );
-    // The two end caps.
-    metal.tri(
-      corner(low, -halfDepth, height),
-      corner(high, -halfDepth, top),
-      corner(high, -halfDepth, height),
-      out.clone().negate(),
-    );
-    metal.tri(
-      corner(high, halfDepth, height),
-      corner(high, halfDepth, top),
-      corner(low, halfDepth, height),
-      out,
-    );
-    // The underside, for the same reason as the gable's soffit.
-    deck.quad(
-      corner(low, halfDepth, height),
-      corner(high, halfDepth, height),
-      corner(high, -halfDepth, height),
-      corner(low, -halfDepth, height),
-      new THREE.Vector3(0, -1, 0),
-      ROOF_UV,
-    );
-  }
-}
-
-/**
  * The roof of a volume: the shape its style wears.
  *
  * The roof sits on the wall top, not on the unsnapped height, and it keeps
@@ -769,10 +676,9 @@ function pushRoof(roofs: RoofBuilders, volume: Volume, dims: { bay: number; floo
       pushGable(roofs, volume, rise, height, frame, dims);
       break;
     case 'parapet':
+      // The flat roof, and not only for apartments: the factory wears the
+      // same deck and rim, with its plant planned as building props.
       pushParapet(roofs, volume, rise, height, frame);
-      break;
-    case 'sawtooth':
-      pushSawtooth(roofs, volume, profile, rise, height, frame);
       break;
   }
 }
@@ -936,9 +842,8 @@ export function buildCity(scene: THREE.Scene, plan: CityPlan): THREE.Group {
   }
 
   // The roofs: one mesh, one material per surface. Each surface keeps its
-  // own texture and roughness -- a tiled slope, a seamed metal sheet, the
-  // glazing of a sawtooth's northlight, a concrete deck, and the two that are
-  // really wall (the gable end and the parapet ring).
+  // own texture and roughness -- a tiled slope, a concrete deck, and the two
+  // that are really wall (the gable end and the parapet ring).
   const gableMap = facadeMap('old_city', 0).map;
   const plain = (map?: THREE.Texture, roughness = 0.95): THREE.MeshStandardMaterial => {
     const material = new THREE.MeshStandardMaterial({
@@ -952,8 +857,6 @@ export function buildCity(scene: THREE.Scene, plan: CityPlan): THREE.Group {
   };
   const roofMaterials: Record<RoofSurface, THREE.MeshStandardMaterial> = {
     tile: plain(roofTileTexture()),
-    metal: plain(roofSeamTexture(), 0.8),
-    glass: plain(undefined, 0.5),
     deck: plain(),
     gable: plain(gableMap),
     parapet: plain(),

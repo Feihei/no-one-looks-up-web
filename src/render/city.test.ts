@@ -9,8 +9,8 @@
  *
  * The roofs are pinned separately: the skyline is the strip the camera
  * watches (ADR-0001), so the gable's ridge has to run along the facade, the
- * gable has to be a closed shell, the sawtooth teeth have to tile the
- * frontage, and the parapet has to stay a thin ring around a deck.
+ * gable has to be a closed shell, and the parapet -- the factory's roof in
+ * this build -- has to stay a thin ring around a deck.
  *
  * The invariants these tests hold:
  * - the winding of a triangle and the normal it is shaded with agree,
@@ -24,7 +24,7 @@ import * as THREE from 'three';
 import { BlockType } from '../core/layoutGraph';
 import { type PlacedBuilding } from '../core/placement';
 import { type FacadeStyle } from '../core/facade';
-import { PARAPET_WALL, RIDGE_CAP, roofProfile, roofRise, roofTeeth } from '../core/roof';
+import { PARAPET_WALL, RIDGE_CAP, roofProfile, roofRise } from '../core/roof';
 import { Season, seasonParams } from '../core/season';
 import { STAIR_REACH } from '../core/stair';
 import { planBuildingProps } from '../core/buildingProps';
@@ -274,26 +274,29 @@ describe('the roofs', () => {
     expect(isClosedShell(city.roofs)).toBe(true);
   });
 
-  it('tiles the factory roof with sawtooth teeth', () => {
+  it('gives the factory a flat roof behind a low curb', () => {
+    // A Web-only divergence from the Bevy build, on purpose: a 24 m hall
+    // wearing a 2.2 m sawtooth along 50 m of frontage read as a crenellated
+    // tower, so the factory is flat and its plant does the work instead.
     const building = oneBuilding(BlockType.Factory, 50, 50, 24);
     const city = buildCityGeometry(plan([building]));
     const roof = triangles(city.roofs);
-    const profile = roofProfile('factory');
-    const { count } = roofTeeth(profile, building.width);
-    expect(count).toBeGreaterThan(1);
 
-    // The teeth repeat along the facade, and each tooth's glazed face stands
-    // upright: a vertical face is a face whose three corners share one x.
-    const vertical = roof.filter((t) => {
-      const xs = t.corners.map((c) => c.x);
-      return Math.abs(Math.max(...xs) - Math.min(...xs)) < 1e-6;
-    });
-    // The glazed face is a quad, so it is two triangles per tooth.
-    expect(vertical.length).toBe(count * 2);
-    // The teeth cover the frontage edge to edge.
-    const span = Math.max(...roof.flatMap((t) => t.corners.map((c) => c.x))) -
-      Math.min(...roof.flatMap((t) => t.corners.map((c) => c.x)));
-    expect(span).toBeCloseTo(building.width, 3);
+    // The deck sits on the wall top, not on the unsnapped height.
+    const decks = roof.filter((t) => Math.abs(t.shading.y) > 0.999);
+    expect(decks.length).toBeGreaterThan(0);
+    expect(decks[0].corners[0].y).toBeCloseTo(24, 6);
+
+    // The curb stands the profile's rise above the deck, and nothing else
+    // rises higher: no tooth, no glazing.
+    const upright = roof.filter((t) => Math.abs(t.shading.y) < 0.999);
+    expect(upright.length).toBeGreaterThan(0);
+    const highest = Math.max(...upright.flatMap((t) => t.corners.map((c) => c.y)));
+    const rise = roofRise(roofProfile('factory'), 0);
+    expect(highest - 24).toBeGreaterThan(rise * 0.8);
+    expect(highest - 24).toBeLessThan(rise * 1.3);
+    // ... and the curb keeps the absolute 0.25 m wall of every parapet.
+    expect(PARAPET_WALL).toBeLessThan(building.depth * 0.1);
   });
 
   it('keeps the parapet a thin ring around a deck', () => {
@@ -333,6 +336,11 @@ describe('the roofs', () => {
     // roof, and is planned per building.
     const apartment = buildCityGeometry(plan([oneBuilding(BlockType.Apartment, 30, 13, 18)]));
     expect(triangles(apartment.roofs).length).toBe(2 + 4 * 5 * 2);
+
+    // The factory wears the same flat roof in this build: deck and curb, and
+    // its cooling towers and steel rack are building props, not roof faces.
+    const factory = buildCityGeometry(plan([oneBuilding(BlockType.Factory, 50, 50, 24)]));
+    expect(triangles(factory.roofs).length).toBe(2 + 4 * 5 * 2);
   });
 
   it('clads the gable end in wall, not in roof', () => {
@@ -353,7 +361,7 @@ describe('the roofs', () => {
 
     // No roof-coloured face on the gable end is taller than the bargeboard
     // band that frames it: a big one would be the old triangle back.
-    for (const surface of ['tile', 'metal', 'deck'] as const) {
+    for (const surface of ['tile', 'deck'] as const) {
       if (!city.roofSurfaces.includes(surface)) continue;
       for (const triangle of surfaceTriangles(city, surface)) {
         if (Math.abs(triangle.shading.x) < 0.999) continue;
@@ -364,7 +372,7 @@ describe('the roofs', () => {
 
     // The gable wall carries the facade texture, and the slope its own: two
     // surfaces, two materials.
-    expect(new Set(city.roofSurfaces)).toEqual(new Set(['tile', 'metal', 'deck', 'gable']));
+    expect(new Set(city.roofSurfaces)).toEqual(new Set(['tile', 'deck', 'gable']));
     // One group per surface, each counted in whole triangles.
     for (const group of city.roofs.groups) {
       expect(group.count % 3).toBe(0);

@@ -5,8 +5,7 @@
  * the skyline is made of trees and building tops, watched from the shoulders
  * up), so their shape is pinned by relations, not by numbers: a style's roof
  * is the shape the design calls for, the rise stays inside the silhouette
- * budget, the teeth tile the frontage exactly, and no roof is ever brighter
- * than its own wall.
+ * budget, and no roof is ever brighter than its own wall.
  */
 
 import { describe, expect, it } from 'vitest';
@@ -22,7 +21,6 @@ import {
   parapetTint,
   roofProfile,
   roofRise,
-  roofTeeth,
   roofTint,
 } from './roof';
 import { srgbToLinear } from './facade';
@@ -31,10 +29,11 @@ const STYLES: FacadeStyle[] = ['old_city', 'apartment', 'factory', 'urban_villag
 
 describe('the roof profiles', () => {
   it('gives every style the roof the design calls for', () => {
-    // The old city is a low pitched roof, the factory a sawtooth, the two
-    // self-built styles a parapet around a flat deck.
+    // The old city is a low pitched roof, the other three a parapet around a
+    // flat deck. The factory is flat on purpose in this build: its identity
+    // is the rooftop plant, not a sawtooth (`src/core/roof.ts`).
     expect(roofProfile('old_city').kind).toBe('gable');
-    expect(roofProfile('factory').kind).toBe('sawtooth');
+    expect(roofProfile('factory').kind).toBe('parapet');
     expect(roofProfile('apartment').kind).toBe('parapet');
     expect(roofProfile('urban_village').kind).toBe('parapet');
   });
@@ -64,23 +63,6 @@ describe('the roof profiles', () => {
         expect(rise).toBeLessThanOrEqual(2.6);
       }
     }
-  });
-
-  it('tiles the sawtooth frontage exactly', () => {
-    const profile = roofProfile('factory');
-    for (const frontage of [26, 42, 47.5, 54]) {
-      const { count, width } = roofTeeth(profile, frontage);
-      expect(count).toBeGreaterThanOrEqual(1);
-      // The teeth cover the frontage edge to edge: a fixed pitch would leave
-      // a gap at one end that reads as a missing tooth from the street.
-      expect(width * count).toBeCloseTo(frontage, 4);
-      // ... and the width stays near the pitch.
-      expect(Math.abs(width - profile.pitch)).toBeLessThan(1.5);
-    }
-    // A short frontage still gets one tooth, never zero.
-    expect(roofTeeth(profile, 3).count).toBe(1);
-    // The other kinds have no teeth at all.
-    expect(roofTeeth(roofProfile('old_city'), 40).count).toBe(0);
   });
 
   it('overhangs the eaves on both sides of a gable', () => {

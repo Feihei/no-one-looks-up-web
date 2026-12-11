@@ -36,6 +36,8 @@ const FIXTURE_DARK: [number, number, number] = [0.032, 0.034, 0.038];
 const FIXTURE_RUSTED: [number, number, number] = [0.07, 0.04, 0.022];
 /** A condenser housing: the lightest note on the facade, dimmed for the dusk. */
 const FIXTURE_AC: [number, number, number] = [0.078, 0.076, 0.07];
+/** Weathered concrete: the cooling tower shell, a shade above the walls. */
+const FIXTURE_CONCRETE: [number, number, number] = [0.07, 0.068, 0.062];
 /** The brick of a chimney. */
 const FIXTURE_BRICK: [number, number, number] = [0.066, 0.036, 0.026];
 /** The two awning canvases: a faded red and a faded green. */
@@ -258,6 +260,49 @@ function pushProp(
       mesh.color = FIXTURE_DARK;
       const [sx, sy, sz] = prop.size;
       mesh.addCylinder(0, 0, sx * 0.5, sz * 0.5, sy);
+      break;
+    }
+    case 'cooling_tower': {
+      mesh.setFrame(origin, along, out);
+      mesh.mirrored = false;
+      mesh.color = FIXTURE_CONCRETE;
+      const [sx, sy, sz] = prop.size;
+      const rx = sx * 0.5;
+      const rz = sz * 0.5;
+      // The shell: a wide base tapering to a waist, then flaring to the
+      // crown -- the silhouette that reads as a cooling tower and not a tank.
+      mesh.addCylinderBand(0, 0, rx, rz, rx * 0.74, rz * 0.74, 0, sy * 0.38);
+      mesh.addCylinderBand(0, 0, rx * 0.74, rz * 0.74, rx * 0.7, rz * 0.7, sy * 0.38, sy * 0.72);
+      mesh.addCylinderBand(0, 0, rx * 0.7, rz * 0.7, rx * 0.86, rz * 0.86, sy * 0.72, sy);
+      break;
+    }
+    case 'roof_frame': {
+      mesh.setFrame(origin, along, out);
+      mesh.mirrored = false;
+      mesh.color = FIXTURE_DARK;
+      const [sx, sy, sz] = prop.size;
+      const bar = 0.16;
+      const halfX = sx * 0.5;
+      const halfZ = sz * 0.5;
+      // Four columns.
+      for (const x of [-halfX, halfX - bar]) {
+        for (const z of [-halfZ, halfZ - bar]) {
+          mesh.addBox([x, 0, z], [x + bar, sy, z + bar]);
+        }
+      }
+      // The top ring, and a lower rail so the frame reads as a rack rather
+      // than four posts standing alone.
+      for (const z of [-halfZ, halfZ - bar]) {
+        mesh.addBox([-halfX, sy - bar, z], [halfX, sy, z + bar]);
+        mesh.addBox([-halfX, sy * 0.55 - bar, z], [halfX, sy * 0.55, z + bar]);
+      }
+      for (const x of [-halfX, halfX - bar]) {
+        mesh.addBox([x, sy - bar, -halfZ], [x + bar, sy, halfZ]);
+        mesh.addBox([x, sy * 0.55 - bar, -halfZ], [x + bar, sy * 0.55, halfZ]);
+      }
+      // Two cross beams over the top, and the pipe lying on them.
+      mesh.addBox([-halfX, sy - bar, -bar * 0.5], [halfX, sy, bar * 0.5]);
+      mesh.addBox([-halfX, sy + 0.02, -0.18], [halfX, sy + 0.2, 0.18]);
       break;
     }
   }

@@ -20,7 +20,6 @@ import {
   planBuildingProps,
 } from './buildingProps';
 import { facadeDims } from './facade';
-import { SAWTOOTH_PITCH } from './roof';
 
 /** A row of buildings of one kind, spread along a street. */
 function row(kind: BlockType, count: number, width: number, depth: number, height: number): PropBuilding[] {
@@ -185,20 +184,47 @@ describe('the building props', () => {
     }
   });
 
-  it('stands the roof vents in the valleys between the teeth', () => {
-    // A vent anywhere else would be planted inside a slope.
-    const width = 50;
-    const valleys: number[] = [];
-    const count = Math.max(1, Math.round(width / SAWTOOTH_PITCH));
-    for (let i = 0; i <= count; i++) valleys.push(-width * 0.5 + (i * width) / count);
-    for (const building of row(BlockType.Factory, 6, width, 50, 24)) {
-      for (const prop of planBuildingProps(building)) {
-        if (prop.kind !== 'roof_vent') continue;
-        expect(prop.base).toBeCloseTo(wallTop(building), 6);
-        const nearest = Math.min(...valleys.map((v) => Math.abs(v - prop.along)));
-        expect(nearest).toBeLessThan(1e-6);
+  it('stands the factory plant on the deck, clear of itself', () => {
+    // The factory's roof is flat in this build, so the plant is what makes
+    // the skyline: a cooling tower or two, a steel rack, the stack and the
+    // vents, all on the wall top and inside the curb.
+    const buildings = row(BlockType.Factory, 12, 50, 50, 24);
+    let racks = 0;
+    for (const building of buildings) {
+      const plant = planBuildingProps(building).filter(
+        (p) =>
+          p.kind === 'cooling_tower' ||
+          p.kind === 'roof_frame' ||
+          p.kind === 'roof_vent' ||
+          p.kind === 'chimney',
+      );
+      const top = wallTop(building);
+      expect(plant.length).toBeGreaterThan(0);
+      for (const prop of plant) {
+        expect(prop.base).toBeCloseTo(top, 6);
+        // The deck's usable edge is the inner face of the 0.25 m curb.
+        expect(Math.abs(prop.along) + prop.size[0] * 0.5).toBeLessThanOrEqual(building.width * 0.5 - 0.25 + 1e-9);
+        expect(Math.abs(prop.across) + prop.size[2] * 0.5).toBeLessThanOrEqual(
+          building.depth * 0.5 - 0.25 + 1e-9,
+        );
+      }
+      // A shed is a plant room, not a tank: at least one cooling tower.
+      expect(plant.filter((p) => p.kind === 'cooling_tower').length).toBeGreaterThanOrEqual(1);
+      if (plant.some((p) => p.kind === 'roof_frame')) racks++;
+      // No piece is drawn through another: bounding circles stay apart.
+      for (let i = 0; i < plant.length; i++) {
+        for (let j = i + 1; j < plant.length; j++) {
+          const a = plant[i];
+          const b = plant[j];
+          const ra = 0.5 * Math.hypot(a.size[0], a.size[2]);
+          const rb = 0.5 * Math.hypot(b.size[0], b.size[2]);
+          expect(Math.hypot(a.along - b.along, a.across - b.across)).toBeGreaterThan(ra + rb);
+        }
       }
     }
+    // The rack is a fixture most sheds have, not every one of them.
+    expect(racks).toBeGreaterThan(0);
+    expect(racks).toBeLessThan(buildings.length);
   });
 
   it('keeps the props over their own building', () => {

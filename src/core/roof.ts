@@ -1,15 +1,23 @@
 /**
  * Roof profiles: the shape that sits on top of a building.
  *
- * Port of the Rust `src/world/roof.rs` (R3.11 step 11.3). One profile per
- * facade style:
+ * Port of the Rust `src/world/roof.rs` (R3.11 step 11.3), with one deliberate
+ * divergence -- the factory is flat here. One profile per facade style:
  *
  * | Style | Roof | Why |
  * |---|---|---|
  * | 老城 | 双坡 gable | ADR-0001: "低矮坡屋顶"; a ridge along the street keeps the skyline a clean band and the gable ends face the side streets |
  * | 旧公寓 | 女儿墙 parapet ring | the 1980s slab's flat top with a low wall is its whole identity from below |
- * | 旧厂房 | 锯齿 sawtooth | ADR-0001: "高耸体量"; teeth repeating along the frontage cut the silhouette into the zigzag that reads as a factory |
+ * | 旧厂房 | 平顶 + 屋顶设备 | the Web build's own call: a flat deck behind a low curb, with the plant standing on it (see `buildingProps.ts`) |
  * | 城中村 | 女儿墙 parapet ring | the self-built flat deck behind a low lean-over wall |
+ *
+ * # The factory is a deliberate Web-only divergence
+ *
+ * The Bevy/Rust build gives the factory a sawtooth roof. This build does not:
+ * a 24 m hall carrying a 2.2 m sawtooth along 50 m of frontage read as a
+ * crenellated tower rather than a shed, so the Web factory is flat and its
+ * identity comes from the rooftop plant instead. Do not port the sawtooth
+ * back -- the two builds share the design language, not this roof.
  *
  * # The roofs are dark, on purpose
  *
@@ -24,25 +32,23 @@
  *
  * # Roofs are unit-shaped, not built per building
  *
- * Like the Rust build, one gable and one sawtooth tooth serve the whole city
- * and are scaled per instance. The one place that bites is the parapet, whose
- * wall thickness must stay ~0.25 m absolute -- a baked ring would scale with
- * the building and end up metres thick on a 40 m slab -- so the parapet is
- * four thin walls instead of a baked ring.
+ * Like the Rust build, one gable serves the whole city and is scaled per
+ * instance. The one place that bites is the parapet, whose wall thickness
+ * must stay ~0.25 m absolute -- a baked ring would scale with the building
+ * and end up metres thick on a 40 m slab -- so the parapet is four thin
+ * walls instead of a baked ring.
  */
 
-import { type FacadeStyle, GLASS_TINT, WALL_TINT, srgbToLinear } from './facade';
+import { type FacadeStyle, WALL_TINT, srgbToLinear } from './facade';
 
 /** How a style's roof is built. */
-export type RoofKind = 'gable' | 'parapet' | 'sawtooth';
+export type RoofKind = 'gable' | 'parapet';
 
 /** The roof of one style. */
 export interface RoofProfile {
   readonly kind: RoofKind;
   /** Rise above the wall top (m), before the per-variant jitter. */
   readonly rise: number;
-  /** Sawtooth pitch along the frontage (m); unused by the other kinds. */
-  readonly pitch: number;
 }
 
 /** The gable's eave overhang, as a fraction of the depth, on each side. */
@@ -66,19 +72,16 @@ export const RIDGE_CAP = 0.3;
 /** The parapet ring's wall thickness (m). */
 export const PARAPET_WALL = 0.25;
 
-/** Sawtooth pitch along the frontage (m). A 42-48 m factory gets 7-8 teeth. */
-export const SAWTOOTH_PITCH = 6.0;
-
 const PROFILES: Record<FacadeStyle, RoofProfile> = {
   // A 1.1 m rise on a 4-6 m shophouse is the classic 双坡 proportion.
-  old_city: { kind: 'gable', rise: 1.1, pitch: 0 },
-  apartment: { kind: 'parapet', rise: 0.9, pitch: 0 },
-  // 2.2 m teeth over a 24 m shed: tall enough to cut the skyline from
-  // across a 10 m street at the 22.55 degree minimum pitch.
-  factory: { kind: 'sawtooth', rise: 2.2, pitch: SAWTOOTH_PITCH },
+  old_city: { kind: 'gable', rise: 1.1 },
+  apartment: { kind: 'parapet', rise: 0.9 },
+  // A 0.5 m curb on a 50 x 50 m hall: low enough that the rooftop plant, not
+  // the curb, is what cuts the skyline.
+  factory: { kind: 'parapet', rise: 0.5 },
   // A 0.55 m parapet is the low wall a resident can lean over to rig a wire
   // across the lane.
-  urban_village: { kind: 'parapet', rise: 0.55, pitch: 0 },
+  urban_village: { kind: 'parapet', rise: 0.55 },
 };
 
 /** The roof profile of a facade style. */
@@ -94,23 +97,6 @@ export function roofProfile(style: FacadeStyle): RoofProfile {
  */
 export function roofRise(profile: RoofProfile, variant: number): number {
   return variant === 0 ? profile.rise * 0.9 : profile.rise * 1.15;
-}
-
-/**
- * The sawtooth teeth along a frontage, tiling it exactly.
- *
- * The count is the nearest whole number of pitches and the width absorbs the
- * remainder, so the teeth always cover the frontage edge to edge -- a fixed
- * pitch would leave a gap at one end that reads as a missing tooth from the
- * street.
- */
-export function roofTeeth(
-  profile: RoofProfile,
-  frontage: number,
-): { count: number; width: number } {
-  if (profile.pitch <= 0) return { count: 0, width: 0 };
-  const count = Math.max(1, Math.round(frontage / profile.pitch));
-  return { count, width: frontage / count };
 }
 
 /**
@@ -134,8 +120,8 @@ const ROOF_HUE: Record<FacadeStyle, [number, number, number]> = {
  * How bright each style's roof is against its own wall.
  *
  * Every value is below 1: a roof as bright as its wall merges the two and the
- * building loses its top. The apartment slab keeps the lightest roof and the
- * factory shed the darkest.
+ * building loses its top. The apartment keeps the lightest roof and the
+ * factory the darkest.
  */
 const ROOF_LEVEL: Record<FacadeStyle, number> = {
   old_city: 0.8,
@@ -174,14 +160,6 @@ export function deckTint(style: FacadeStyle): [number, number, number] {
 export function parapetTint(style: FacadeStyle): [number, number, number] {
   const wall = srgbToLinear(WALL_TINT[style]);
   return [wall[0] * 0.8, wall[1] * 0.8, wall[2] * 0.8];
-}
-
-/**
- * The tint of the sawtooth's glazed face: a dark glass, like an unlit window.
- */
-export function skylightTint(): [number, number, number] {
-  const glass = srgbToLinear(GLASS_TINT);
-  return [glass[0] * 2.2, glass[1] * 2.2, glass[2] * 2.2];
 }
 
 /** The luminance of a colour, with the usual sRGB weights. */

@@ -12,7 +12,7 @@
  * vertex tint, a linear reflectance of about 0.03; the map only modulates it,
  * and a map drawn at a mid grey would multiply that by another 0.2.
  *
- * Both textures are drawn on a canvas in the browser, like the facades.
+ * The texture is drawn on a canvas in the browser, like the facades.
  */
 
 import * as THREE from 'three';
@@ -102,39 +102,6 @@ function drawTileRoof(ctx: CanvasRenderingContext2D): void {
   drawStreaks(ctx, 5, 0.1);
 }
 
-/**
- * The standing-seam metal roof of the sawtooth shed.
- *
- * The seams run down the slope, so they are lines of constant u: the roof
- * UVs put the eave-to-ridge direction on v. Each seam is a fold -- a lit
- * edge and the shadow beside it -- and the pans between them carry the rust
- * streaks the rain leaves.
- */
-function drawSeamRoof(ctx: CanvasRenderingContext2D): void {
-  const seams = 4;
-  const seamPx = TILE_PX / seams;
-
-  ctx.fillStyle = grey(0.92);
-  ctx.fillRect(0, 0, TILE_PX, TILE_PX);
-
-  // A faint banding across the pans: sheet metal is never one flat tone.
-  for (let y = 0; y < TILE_PX; y += 4) {
-    ctx.fillStyle = grey(0.92, 0.25 + 0.12 * hash(y, 1));
-    ctx.fillRect(0, y, TILE_PX, 4);
-  }
-
-  for (let seam = 0; seam < seams; seam++) {
-    const x = seam * seamPx;
-    // The fold's shadowed side, then its lit crest.
-    ctx.fillStyle = 'rgba(0,0,0,0.4)';
-    ctx.fillRect(x, 0, 3, TILE_PX);
-    ctx.fillStyle = 'rgba(255,255,255,0.45)';
-    ctx.fillRect(x + 3, 0, 2, TILE_PX);
-  }
-
-  drawStreaks(ctx, 7, 0.14);
-}
-
 /** A few soft vertical weathering streaks, running down the slope. */
 function drawStreaks(ctx: CanvasRenderingContext2D, count: number, alpha: number): void {
   for (let i = 0; i < count; i++) {
@@ -150,7 +117,6 @@ function drawStreaks(ctx: CanvasRenderingContext2D, count: number, alpha: number
 }
 
 let tileMap: THREE.Texture | null = null;
-let seamMap: THREE.Texture | null = null;
 
 /** The texture of a tiled slope, built once. */
 export function roofTileTexture(): THREE.Texture {
@@ -160,14 +126,4 @@ export function roofTileTexture(): THREE.Texture {
     tileMap = texture(element);
   }
   return tileMap;
-}
-
-/** The texture of a seamed metal slope, built once. */
-export function roofSeamTexture(): THREE.Texture {
-  if (!seamMap) {
-    const [element, ctx] = canvas();
-    if (ctx) drawSeamRoof(ctx);
-    seamMap = texture(element);
-  }
-  return seamMap;
 }

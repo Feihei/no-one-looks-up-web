@@ -248,7 +248,7 @@ const DIMS: Record<FacadeStyle, FacadeDims> = {
   old_city: { bay: 2.0, floor: 3.0 },
   // 3.3 m bays: a 2.2 m three-pane window, the standard 1980s slab.
   apartment: { bay: 3.3, floor: 3.0 },
-  // 6 m bays: one structural bay of a sawtooth shed.
+  // 6 m bays: one structural bay of a factory hall.
   factory: { bay: 6.0, floor: 6.0 },
   // Same rhythm as the old city: self-built houses sit on the same 2.0 m bay /
   // 3.0 m floor grid, only their wall pattern differs.

@@ -11,7 +11,7 @@
  * |---|---|
  * | 老城 | 雨棚 awning, 空调外机 AC unit, 落水管 downspout, 烟囱 chimney |
  * | 旧公寓 | 阳台 balcony, 空调外机 grid, 落水管, 水箱 water tank, 楼梯间 stair bulkhead |
- * | 旧厂房 | 烟囱 a tall stack, 屋面通风口 roof vents between the teeth |
+ * | 旧厂房 | 冷却塔 cooling towers, 架子 a steel roof rack, 烟囱 a tall stack, 屋面通风口 vents |
  * | 城中村 | 雨棚 (more of them), 空调外机, 落水管, 烟囱, 外挂楼梯 external stair |
  *
  * # The props are position-keyed, never stream-keyed
@@ -37,7 +37,6 @@
 
 import { BlockType } from './layoutGraph';
 import { facadeDims, type FacadeStyle } from './facade';
-import { SAWTOOTH_PITCH } from './roof';
 import { Rng } from './rng';
 import { STAIR_HALF } from './stair';
 
@@ -59,8 +58,12 @@ export type BuildingPropKind =
   | 'stair_box'
   /** 烟囱: a kitchen stove pipe or a factory stack. */
   | 'chimney'
-  /** 屋面通风口: a small vent between the sawtooth teeth. */
-  | 'roof_vent';
+  /** 屋面通风口: a small exhaust stack standing on a flat roof. */
+  | 'roof_vent'
+  /** 冷却塔: a concrete cooling tower on a factory deck. */
+  | 'cooling_tower'
+  /** 架子: an open steel rack standing over a factory deck. */
+  | 'roof_frame';
 
 /** One prop on a building. */
 export interface BuildingProp {
@@ -171,6 +174,53 @@ function roofSpot(
   const uMax = Math.min(Math.max((l - size[0]) * 0.5 - 0.25, 0), l * 0.45);
   const vMax = Math.min(Math.max((d - size[2]) * 0.5 - 0.25, 0), d * 0.45);
   return { along: rng.range(-uMax, uMax), across: rng.range(-vMax, vMax) };
+}
+
+/**
+ * A plant item standing just inside one long edge of a flat deck.
+ *
+ * The walker is always below the roofline, so the middle of a 50 x 50 m deck
+ * is hidden behind its own front wall: the plant goes within about a metre
+ * of the curb, where its top still clears the wall from the street. `side`
+ * -1 is the facade side, +1 the back.
+ */
+function edgeSpot(
+  l: number,
+  d: number,
+  size: readonly [number, number, number],
+  along: number,
+  side: -1 | 1,
+): { along: number; across: number } {
+  const curb = 0.25;
+  const air = 0.9;
+  const maxAlong = Math.max(0, l * 0.5 - curb - size[0] * 0.5 - air);
+  const across = d * 0.5 - curb - size[2] * 0.5 - air;
+  return {
+    along: Math.min(maxAlong, Math.max(-maxAlong, along)),
+    across: side * Math.max(0, across),
+  };
+}
+
+/** A plant item already standing on a deck: where it is and how far it reaches. */
+interface DeckSpot {
+  readonly along: number;
+  readonly across: number;
+  readonly reach: number;
+}
+
+/** How far a plant item reaches across the deck, for the overlap test. */
+function deckReach(size: readonly [number, number, number]): number {
+  return 0.5 * Math.hypot(size[0], size[2]);
+}
+
+/** Whether a spot would be drawn through one of the items already on the deck. */
+function deckIsFree(
+  spot: { along: number; across: number },
+  size: readonly [number, number, number],
+  taken: readonly DeckSpot[],
+): boolean {
+  const reach = deckReach(size);
+  return taken.every((t) => Math.hypot(t.along - spot.along, t.across - spot.across) > t.reach + reach);
 }
 
 /**
@@ -353,37 +403,64 @@ export function planBuildingProps(building: PropBuilding): BuildingProp[] {
       break;
     }
     case 'factory': {
-      // 烟囱: one tall stack through the sawtooth, most sheds.
+      // The factory is flat in this build (`src/core/roof.ts`): a deck behind
+      // a 0.5 m curb. The plant standing on it is what makes the skyline read
+      // as a factory -- and it has to stand near the edge to be seen at all,
+      // because the walker is never above the roofline. Two of the deck's
+      // long sides carry it, so the silhouette reads from either street.
+      const taken: DeckSpot[] = [];
+      const stand = (
+        kind: BuildingPropKind,
+        size: [number, number, number],
+        spot: { along: number; across: number },
+      ): void => {
+        taken.push({ ...spot, reach: deckReach(size) });
+        push({ kind, ...spot, base: h, size, variant: 0 });
+      };
+
+      // 烟囱: one tall stack on the facade edge, near one end.
       if (rng.f32() < 0.8) {
-        push({
-          kind: 'chimney',
-          along: rng.f32() < 0.5 ? -l * 0.3 : l * 0.3,
-          across: 0,
-          base: h + 1.0,
-          size: [1.1, 7.0, 1.1],
-          variant: 0,
-        });
+        const size: [number, number, number] = [1.1, 7.0, 1.1];
+        stand('chimney', size, edgeSpot(l, d, size, -l * 0.42, -1));
       }
-      // 屋面通风口: small vents standing in the valleys between the teeth.
-      // The tooth rises from its low edge, so the low edges are the tooth
-      // boundaries -- a vent anywhere else would stand inside a slope.
-      const valleys = roofValleys(l, SAWTOOTH_PITCH);
+
+      // 冷却塔: one or two concrete towers; the second stands on the far long
+      // edge so the back street reads as a factory too.
+      const towers = 1 + (rng.f32() < 0.45 ? 1 : 0);
+      for (let i = 0; i < towers; i++) {
+        const size: [number, number, number] = [
+          rng.range(2.8, 3.8),
+          rng.range(4.6, 6.4),
+          rng.range(2.8, 3.8),
+        ];
+        const along = (i === 0 ? -l * 0.16 : l * 0.28) + rng.range(-1.2, 1.2);
+        const spot = edgeSpot(l, d, size, along, i === 0 ? -1 : 1);
+        if (!deckIsFree(spot, size, taken)) continue;
+        stand('cooling_tower', size, spot);
+      }
+
+      // 架子: a steel rack along the facade edge, almost every shed. Its
+      // open members are what breaks the roofline above the curb.
+      if (rng.f32() < 0.85) {
+        const size: [number, number, number] = [
+          rng.range(4.5, 7.5),
+          rng.range(3.0, 4.2),
+          rng.range(1.6, 2.4),
+        ];
+        const spot = edgeSpot(l, d, size, l * 0.18 + rng.range(-1.2, 1.2), -1);
+        // A narrow shed may not have room for a rack beside the towers.
+        if (deckIsFree(spot, size, taken)) stand('roof_frame', size, spot);
+      }
+
+      // 屋面通风口: small stacks along the two long edges, clear of the plant.
       const vents = 2 + Math.floor(rng.f32() * 3);
       for (let i = 0; i < vents; i++) {
-        const t = (i + 0.5) / vents;
-        const raw = (t - 0.5) * l * 0.8;
-        let along = valleys[0];
-        for (const valley of valleys) {
-          if (Math.abs(valley - raw) < Math.abs(along - raw)) along = valley;
-        }
-        push({
-          kind: 'roof_vent',
-          along,
-          across: 0,
-          base: h,
-          size: [0.5, 0.9, 0.5],
-          variant: 0,
-        });
+        const size: [number, number, number] = [0.55, 0.9, 0.55];
+        const side: -1 | 1 = i % 2 === 0 ? -1 : 1;
+        const along = rng.range(-l * 0.4, l * 0.4);
+        const spot = edgeSpot(l, d, size, along, side);
+        if (!deckIsFree(spot, size, taken)) continue;
+        stand('roof_vent', size, spot);
       }
       break;
     }
@@ -492,20 +569,4 @@ export function planBuildingProps(building: PropBuilding): BuildingProp[] {
     }
   }
   return props;
-}
-
-/**
- * The sawtooth tooth boundaries of a frontage (m, from the frontage's centre).
- *
- * The vents stand in the valleys: the tooth rises from its low edge, so the
- * low edges are the boundaries between the teeth.
- */
-export function roofValleys(frontage: number, pitch: number): number[] {
-  const count = Math.max(1, Math.round(frontage / pitch));
-  const width = frontage / count;
-  const valleys: number[] = [];
-  for (let i = 0; i <= count; i++) {
-    valleys.push(-frontage * 0.5 + i * width);
-  }
-  return valleys;
 }

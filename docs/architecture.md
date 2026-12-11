@@ -73,7 +73,7 @@ scene  ──► sceneRT (HalfFloat + 4x MSAA + 深度纹理，清成透明黑)
 ### 建筑的画法
 
 - `facadeTexture.ts` 在运行时 canvas 烘贴图：每 style 3 档 wear（墙变暗/积垢/亮灯率递减），albedo + emissive 两张（emissive 黑底只画亮窗）；1 张 = 4 开间 × 4 层，窗户物理尺寸恒定。
-- `city.ts` 把同 style×wear 的楼合并成一个 BufferGeometry；每栋楼的亮度/冷暖用顶点色染（hash 于位置）；女儿墙并入楼体，大屋顶的空调/水箱箱体并入 roofs 网格。
+- `city.ts` 把同 style×wear 的楼合并成一个 BufferGeometry；每栋楼的亮度/冷暖用顶点色染（hash 于位置）；屋顶按风格分成双坡 / 女儿墙 + 平屋面，合成一个带材质分组的 `roofs` 网格；立面和屋顶挂件（雨棚、空调、水箱、冷却塔、钢架）合成一个 `fixtures` 网格。
 - 树是骨架烘焙的 instanced 卡片（alphaTest 剪影）。切季节只换色调 uniform，叶几何按 3 ms/帧的预算分帧重烘，并按 (species, variant, density) 缓存——初建 27 ms 的同步卡顿已消除。
 - 街具（灯杆/灯臂/灯头）是 instanced mesh，灯头按距离 smoothstep 淡出。电线是**朝向相机的条带**（一个 draw call 覆盖全城），不是 `LineSegments`：GL 线恒定 1 px，走动会在像素行间跳；条带带屏幕空间最小宽度（1.6 px），否则会从 4x MSAA 采样点之间漏成珠链。跨街电线与防护棚在 `src/render/overhead.ts`：落线复用同一套条带机制（更粗），棚架是实例化圆柱（立柱）+ 实例化立方体（横梁/顶板）。
 
