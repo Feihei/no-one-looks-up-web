@@ -197,6 +197,8 @@ export class SkyRenderer {
   private readonly drift = new THREE.Vector2();
   /** The clear colour of the renderer, kept while the scene pass runs. */
   private readonly clearColor = new THREE.Color();
+  /** Whether the LUT targets are full float (false on mobile WebKit). */
+  private readonly lutFloat: boolean;
 
   constructor(renderer: THREE.WebGLRenderer, options: SkyOptions = {}) {
     this.options = {
@@ -216,6 +218,19 @@ export class SkyRenderer {
     this.onEnvironment = options.onEnvironment;
 
     this.renderer = renderer;
+
+    // The LUT targets hold the sky's radiance. Full float rendering needs
+    // EXT_color_buffer_float, and filtering a float texture needs
+    // OES_texture_float_linear; mobile WebKit (iOS Safari, and the WeChat
+    // webview on iOS with it) ships WebGL2 without them. The float LUT passes
+    // then never render and every LUT stays black — which turns the sky black
+    // while the scene (half float targets) keeps working, the reported
+    // "sky is black on phones". Half float is renderable via
+    // EXT_color_buffer_half_float and filters linearly in core WebGL2, so it
+    // is the portable fallback; where the extension exists the full float
+    // path stays exactly as tuned.
+    this.lutFloat = this.renderer.extensions.has('EXT_color_buffer_float');
+    const lutType = this.lutFloat ? THREE.FloatType : THREE.HalfFloatType;
 
     const size = renderer.getDrawingBufferSize(new THREE.Vector2());
     const depth = new THREE.DepthTexture(size.x, size.y, THREE.UnsignedIntType);
@@ -259,15 +274,15 @@ export class SkyRenderer {
     });
 
     this.skyLutRT = new THREE.WebGLRenderTarget(SKY_LUT_WIDTH, SKY_LUT_HEIGHT, {
-      type: THREE.FloatType,
+      type: lutType,
       depthBuffer: false,
     });
     this.skyMsRT = new THREE.WebGLRenderTarget(SKY_LUT_WIDTH, SKY_LUT_HEIGHT, {
-      type: THREE.FloatType,
+      type: lutType,
       depthBuffer: false,
     });
     this.sunLutRT = new THREE.WebGLRenderTarget(SUN_LUT_WIDTH, 1, {
-      type: THREE.FloatType,
+      type: lutType,
       depthBuffer: false,
     });
     for (const rt of [this.skyLutRT, this.skyMsRT, this.sunLutRT]) {
@@ -281,7 +296,7 @@ export class SkyRenderer {
     this.detailNoiseRT = this.makeVolume(DETAIL_TEXELS);
 
     this.weatherFieldRT = new THREE.WebGLRenderTarget(WEATHER_TEXELS, WEATHER_TEXELS, {
-      type: THREE.FloatType,
+      type: lutType,
       depthBuffer: false,
     });
     this.weatherRT = new THREE.WebGLRenderTarget(WEATHER_TEXELS, WEATHER_TEXELS, {
@@ -595,8 +610,7 @@ export class SkyRenderer {
    * average, and a low-frequency deck is all it can resolve.
    */
   private buildEnvironment(): void {
-    const data = new Float32Array(SKY_LUT_WIDTH * SKY_LUT_HEIGHT * 4);
-    this.renderer.readRenderTargetPixels(this.skyMsRT, 0, 0, SKY_LUT_WIDTH, SKY_LUT_HEIGHT, data);
+    const data = this.readLut(this.skyMsRT, SKY_LUT_WIDTH, SKY_LUT_HEIGHT);
 
     // The cosine-weighted irradiance divided by pi is the dome's mean
     // radiance, which is the unit `cloudGlow` is expressed in.
@@ -625,12 +639,19 @@ export class SkyRenderer {
       }
     }
 
+    // Half float, even where float rendering works: sampling a float texture
+    // with a linear filter needs OES_texture_float_linear, which WebKit does
+    // not expose — the map would come out incomplete (sampled black) on iOS.
+    // Half float filters linearly in core WebGL2, and a blurred IBL cannot
+    // read the difference.
+    const packed = new Uint16Array(shifted.length);
+    for (let i = 0; i < shifted.length; i++) packed[i] = THREE.DataUtils.toHalfFloat(shifted[i]);
     const source = new THREE.DataTexture(
-      shifted,
+      packed,
       SKY_LUT_WIDTH,
       SKY_LUT_HEIGHT,
       THREE.RGBAFormat,
-      THREE.FloatType,
+      THREE.HalfFloatType,
     );
     source.mapping = THREE.EquirectangularReflectionMapping;
     source.needsUpdate = true;
@@ -765,8 +786,7 @@ export class SkyRenderer {
 
   /** The cosine-weighted average of the sky over the upper hemisphere. */
   private computeSkyIrradiance(rt: THREE.WebGLRenderTarget): THREE.Vector3 {
-    const data = new Float32Array(SKY_LUT_WIDTH * SKY_LUT_HEIGHT * 4);
-    this.renderer.readRenderTargetPixels(rt, 0, 0, SKY_LUT_WIDTH, SKY_LUT_HEIGHT, data);
+    const data = this.readLut(rt, SKY_LUT_WIDTH, SKY_LUT_HEIGHT);
 
     let r = 0;
     let g = 0;
@@ -906,12 +926,24 @@ export class SkyRenderer {
     this.hasHistory = true;
   }
 
+  private readLut(rt: THREE.WebGLRenderTarget, width: number, height: number): Float32Array {
+    const pixels = width * height * 4;
+    if (this.lutFloat) {
+      const data = new Float32Array(pixels);
+      this.renderer.readRenderTargetPixels(rt, 0, 0, width, height, data);
+      return data;
+    }
+    const buffer = new Uint16Array(pixels);
+    this.renderer.readRenderTargetPixels(rt, 0, 0, width, height, buffer);
+    const data = new Float32Array(pixels);
+    for (let i = 0; i < pixels; i++) data[i] = THREE.DataUtils.fromHalfFloat(buffer[i]);
+    return data;
+  }
+
   /** Reads the LUTs back and reports their ranges, for diagnosing the sky. */
   dumpLuts(): unknown {
-    const sky = new Float32Array(SKY_LUT_WIDTH * SKY_LUT_HEIGHT * 4);
-    this.renderer.readRenderTargetPixels(this.skyMsRT, 0, 0, SKY_LUT_WIDTH, SKY_LUT_HEIGHT, sky);
-    const sun = new Float32Array(SUN_LUT_WIDTH * 4);
-    this.renderer.readRenderTargetPixels(this.sunLutRT, 0, 0, SUN_LUT_WIDTH, 1, sun);
+    const sky = this.readLut(this.skyMsRT, SKY_LUT_WIDTH, SKY_LUT_HEIGHT);
+    const sun = this.readLut(this.sunLutRT, SUN_LUT_WIDTH, 1);
 
     const weather = new Uint8Array(WEATHER_TEXELS * WEATHER_TEXELS * 4);
     this.renderer.readRenderTargetPixels(this.weatherRT, 0, 0, WEATHER_TEXELS, WEATHER_TEXELS, weather);
