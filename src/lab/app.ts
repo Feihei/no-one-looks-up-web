@@ -34,7 +34,7 @@ export class SkyLab {
   private readonly camera: THREE.PerspectiveCamera;
   private readonly sky: SkyRenderer;
 
-  private readonly options: Required<Omit<SkyOptions, 'onEnvironment'>>;
+  private readonly options: Required<Omit<SkyOptions, 'onEnvironment' | 'lutType'>>;
   private readonly pitch0: number;
   private readonly yaw0: number;
 

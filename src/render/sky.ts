@@ -133,6 +133,13 @@ export interface SkyOptions {
   /** Weight of the history in the temporal resolve, 0 disables it. */
   temporalBlend?: number;
   /**
+   * Forces the LUT data type, skipping the capability probe.
+   *
+   * A diagnosis knob (`?luttype=half`): runs a specific path on any device,
+   * including one whose probe would have chosen something else.
+   */
+  lutType?: 'float' | 'half' | 'byte' | undefined;
+  /**
    * Called whenever the environment map is rebuilt.
    *
    * `PMREMGenerator` hands back a *new* render target each time, so anything
@@ -177,7 +184,7 @@ export class SkyRenderer {
     -Math.cos(SUN_ELEVATION) * Math.cos(SUN_AZIMUTH),
   ).normalize();
 
-  private readonly options: Required<Omit<SkyOptions, 'onEnvironment'>>;
+  private readonly options: Required<Omit<SkyOptions, 'onEnvironment' | 'lutType'>>;
 
   /** Not part of `options`: `Required<>` would turn it into a function. */
   private readonly onEnvironment: ((texture: THREE.Texture) => void) | undefined;
@@ -197,8 +204,10 @@ export class SkyRenderer {
   private readonly drift = new THREE.Vector2();
   /** The clear colour of the renderer, kept while the scene pass runs. */
   private readonly clearColor = new THREE.Color();
-  /** Whether the LUT targets are full float (false on mobile WebKit). */
-  private readonly lutFloat: boolean;
+  /** The data type the LUT targets run at (float → half → byte probe). */
+  private readonly lutType: THREE.TextureDataType;
+  /** URL-forced override, for testing a specific path on any device. */
+  private readonly lutTypeOverride: 'float' | 'half' | 'byte' | undefined;
 
   constructor(renderer: THREE.WebGLRenderer, options: SkyOptions = {}) {
     this.options = {
@@ -225,12 +234,18 @@ export class SkyRenderer {
     // webview on iOS with it) ships WebGL2 without them. The float LUT passes
     // then never render and every LUT stays black — which turns the sky black
     // while the scene (half float targets) keeps working, the reported
-    // "sky is black on phones". Half float is renderable via
-    // EXT_color_buffer_half_float and filters linearly in core WebGL2, so it
-    // is the portable fallback; where the extension exists the full float
-    // path stays exactly as tuned.
-    this.lutFloat = this.renderer.extensions.has('EXT_color_buffer_float');
-    const lutType = this.lutFloat ? THREE.FloatType : THREE.HalfFloatType;
+    // "sky is black on phones".
+    //
+    // The type is picked by *asking the GPU* for framebuffer completeness
+    // (the extension strings are not the whole truth on every driver):
+    // full float where it really renders — the desktop path stays exactly
+    // as tuned — then half float, which is renderable via
+    // EXT_color_buffer_half_float and filters linearly in core WebGL2, then
+    // 8-bit, which is always renderable. 8-bit quantizes the radiance into
+    // visible banding, but a striped sky beats a black one.
+    this.lutTypeOverride = options.lutType;
+    this.lutType = this.pickLutType();
+    const lutType = this.lutType;
 
     const size = renderer.getDrawingBufferSize(new THREE.Vector2());
     const depth = new THREE.DepthTexture(size.x, size.y, THREE.UnsignedIntType);
@@ -610,7 +625,7 @@ export class SkyRenderer {
    * average, and a low-frequency deck is all it can resolve.
    */
   private buildEnvironment(): void {
-    const data = this.readLut(this.skyMsRT, SKY_LUT_WIDTH, SKY_LUT_HEIGHT);
+    const data = this.readPixelsRGBA(this.skyMsRT, SKY_LUT_WIDTH, SKY_LUT_HEIGHT);
 
     // The cosine-weighted irradiance divided by pi is the dome's mean
     // radiance, which is the unit `cloudGlow` is expressed in.
@@ -786,7 +801,7 @@ export class SkyRenderer {
 
   /** The cosine-weighted average of the sky over the upper hemisphere. */
   private computeSkyIrradiance(rt: THREE.WebGLRenderTarget): THREE.Vector3 {
-    const data = this.readLut(rt, SKY_LUT_WIDTH, SKY_LUT_HEIGHT);
+    const data = this.readPixelsRGBA(rt, SKY_LUT_WIDTH, SKY_LUT_HEIGHT);
 
     let r = 0;
     let g = 0;
@@ -926,24 +941,146 @@ export class SkyRenderer {
     this.hasHistory = true;
   }
 
-  private readLut(rt: THREE.WebGLRenderTarget, width: number, height: number): Float32Array {
+  /**
+   * Picks the LUT data type by probing the GPU for a renderable framebuffer.
+   *
+   * An extension string only promises the format *might* work; some drivers
+   * report the extension and still hand back an incomplete framebuffer, and
+   * an incomplete framebuffer fails every draw silently. A 4×4 probe asks
+   * the actual question.
+   */
+  private pickLutType(): THREE.TextureDataType {
+    switch (this.lutTypeOverride) {
+      case 'float':
+        return THREE.FloatType;
+      case 'half':
+        return THREE.HalfFloatType;
+      case 'byte':
+        return THREE.UnsignedByteType;
+    }
+    const gl = this.renderer.getContext() as WebGL2RenderingContext;
+    const renders = (type: THREE.TextureDataType): boolean => {
+      const rt = new THREE.WebGLRenderTarget(4, 4, { type, depthBuffer: false });
+      this.renderer.setRenderTarget(rt);
+      const status = gl.checkFramebufferStatus(gl.FRAMEBUFFER);
+      this.renderer.setRenderTarget(null);
+      rt.dispose();
+      return status === gl.FRAMEBUFFER_COMPLETE;
+    };
+    if (
+      this.renderer.extensions.has('EXT_color_buffer_float') &&
+      renders(THREE.FloatType)
+    ) {
+      return THREE.FloatType;
+    }
+    if (
+      this.renderer.extensions.has('EXT_color_buffer_half_float') &&
+      renders(THREE.HalfFloatType)
+    ) {
+      return THREE.HalfFloatType;
+    }
+    return THREE.UnsignedByteType;
+  }
+
+  /**
+   * Reads an RGBA block of a render target back as floats, whatever its type.
+   *
+   * A half-float target comes back packed: handing `readRenderTargetPixels`
+   * a Float32Array for one silently returns all zeros (the known pitfall),
+   * and an 8-bit target comes back as unsigned bytes. The caller never has
+   * to care which precision a target runs at.
+   */
+  private readPixelsRGBA(rt: THREE.WebGLRenderTarget, width: number, height: number): Float32Array {
     const pixels = width * height * 4;
-    if (this.lutFloat) {
+    const type = rt.texture.type;
+    if (type === THREE.FloatType) {
       const data = new Float32Array(pixels);
       this.renderer.readRenderTargetPixels(rt, 0, 0, width, height, data);
       return data;
     }
-    const buffer = new Uint16Array(pixels);
-    this.renderer.readRenderTargetPixels(rt, 0, 0, width, height, buffer);
+    if (type === THREE.HalfFloatType) {
+      const packed = new Uint16Array(pixels);
+      this.renderer.readRenderTargetPixels(rt, 0, 0, width, height, packed);
+      const data = new Float32Array(pixels);
+      for (let i = 0; i < pixels; i++) data[i] = THREE.DataUtils.fromHalfFloat(packed[i]);
+      return data;
+    }
+    const bytes = new Uint8Array(pixels);
+    this.renderer.readRenderTargetPixels(rt, 0, 0, width, height, bytes);
     const data = new Float32Array(pixels);
-    for (let i = 0; i < pixels; i++) data[i] = THREE.DataUtils.fromHalfFloat(buffer[i]);
+    for (let i = 0; i < pixels; i++) data[i] = bytes[i] / 255;
     return data;
+  }
+
+  /**
+   * A per-pass health report for a device the desktop tools cannot reach.
+   *
+   * Which LUT type the probe picked, whether each pass's framebuffer is
+   * complete, and what the corner pixel of each pass's target reads. A dead
+   * pass (shader compile failure, unrenderable format) shows up as an all
+   * black pixel or a non-complete framebuffer, and the report says which.
+   */
+  diagnose(): Record<string, unknown> {
+    const gl = this.renderer.getContext() as WebGL2RenderingContext;
+    const ext = (name: string): boolean => gl.getExtension(name) !== null;
+    const fbo = (rt: THREE.WebGLRenderTarget): string => {
+      try {
+        this.renderer.setRenderTarget(rt);
+        const status = gl.checkFramebufferStatus(gl.FRAMEBUFFER);
+        return status === gl.FRAMEBUFFER_COMPLETE ? 'complete' : `0x${status.toString(16)}`;
+      } catch (error) {
+        return `error: ${String(error)}`;
+      }
+    };
+    const pixel = (rt: THREE.WebGLRenderTarget): unknown => {
+      try {
+        return Array.from(this.readPixelsRGBA(rt, 1, 1).slice(0, 3), (v) => +v.toFixed(4));
+      } catch (error) {
+        return `error: ${String(error)}`;
+      }
+    };
+    const debugInfo = gl.getExtension('WEBGL_debug_renderer_info');
+    const rendererName = debugInfo
+      ? String(gl.getParameter(debugInfo.UNMASKED_RENDERER_WEBGL))
+      : '';
+    const lutTypeName: Record<number, string> = {
+      [THREE.FloatType]: 'float',
+      [THREE.HalfFloatType]: 'half',
+      [THREE.UnsignedByteType]: 'byte',
+    };
+    const report = {
+      renderer: rendererName,
+      ext: {
+        'EXT_color_buffer_float': ext('EXT_color_buffer_float'),
+        'EXT_color_buffer_half_float': ext('EXT_color_buffer_half_float'),
+        'OES_texture_float_linear': ext('OES_texture_float_linear'),
+      },
+      lutType: lutTypeName[this.lutType],
+      fbo: {
+        scene: fbo(this.sceneRT),
+        skyLut: fbo(this.skyLutRT),
+        skyMs: fbo(this.skyMsRT),
+        sunLut: fbo(this.sunLutRT),
+        cloud: fbo(this.cloudRT),
+        resolve: fbo(this.resolveRT),
+      },
+      pixels: {
+        skyLut: pixel(this.skyLutRT),
+        skyMs: pixel(this.skyMsRT),
+        sunLut: pixel(this.sunLutRT),
+        cloud: pixel(this.cloudRT),
+        resolve: pixel(this.resolveRT),
+        scene: pixel(this.sceneRT),
+      },
+    };
+    this.renderer.setRenderTarget(null);
+    return report;
   }
 
   /** Reads the LUTs back and reports their ranges, for diagnosing the sky. */
   dumpLuts(): unknown {
-    const sky = this.readLut(this.skyMsRT, SKY_LUT_WIDTH, SKY_LUT_HEIGHT);
-    const sun = this.readLut(this.sunLutRT, SUN_LUT_WIDTH, 1);
+    const sky = this.readPixelsRGBA(this.skyMsRT, SKY_LUT_WIDTH, SKY_LUT_HEIGHT);
+    const sun = this.readPixelsRGBA(this.sunLutRT, SUN_LUT_WIDTH, 1);
 
     const weather = new Uint8Array(WEATHER_TEXELS * WEATHER_TEXELS * 4);
     this.renderer.readRenderTargetPixels(this.weatherRT, 0, 0, WEATHER_TEXELS, WEATHER_TEXELS, weather);

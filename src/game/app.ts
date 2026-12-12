@@ -52,6 +52,8 @@ export interface GameOptions {
   season: Season;
   /** Quality tier; detected from the device when it is not given. */
   tier?: QualityTier;
+  /** Forces the sky LUT data type (`?luttype=`), for device diagnosis. */
+  lutType?: 'float' | 'half' | 'byte';
   /** Initial camera pitch in radians; clamped to the looking-up band. */
   pitch?: number;
   /** Initial body yaw in radians. */
@@ -128,6 +130,7 @@ export class Game {
       steps: quality.steps,
       lightSteps: quality.lightSteps,
       marchScale: quality.marchScale,
+      lutType: options.lutType,
       cover: 0.5,
       // The ozone layer eats a good part of the green out of the sunlight on
       // its long way in, so the physical sky comes out darker than the
@@ -235,6 +238,11 @@ export class Game {
     // dark: the Bevy build's look is dark facades with the lit windows
     // carrying themselves. The fill is kept close to the sky's own level.
     this.scene.environmentIntensity = 1.0;
+  }
+
+  /** The sky pipeline's per-pass health report, for a phone the tools cannot reach. */
+  diagnoseSky(): Record<string, unknown> {
+    return this.sky.diagnose();
   }
 
   private bindInput(canvas: HTMLCanvasElement): void {

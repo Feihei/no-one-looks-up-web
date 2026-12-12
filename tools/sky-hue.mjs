@@ -59,8 +59,22 @@ try {
     const g = window.game;
     const rt = g.sky.skyMsRT;
     const W = 512, H = 256;
+    // The target's data type moved with the mobile fallback (float → half
+    // → byte); each type comes back in its own buffer, and the wrong one
+    // fails or silently reads zeros.
     const data = new Float32Array(W * H * 4);
-    g.renderer.readRenderTargetPixels(rt, 0, 0, W, H, data);
+    if (rt.texture.type === 1016 /* HalfFloatType */) {
+      const packed = new Uint16Array(W * H * 4);
+      g.renderer.readRenderTargetPixels(rt, 0, 0, W, H, packed);
+      const f32 = (h) => { const s = h & 0x8000, e = (h & 0x7c00) >> 10, m = h & 0x3ff; const v = e === 0 ? m * 2 ** -24 : (1 + m / 1024) * 2 ** (e - 15); return s ? -v : v; };
+      for (let i = 0; i < packed.length; i++) data[i] = f32(packed[i]);
+    } else if (rt.texture.type === 1009 /* UnsignedByteType */) {
+      const bytes = new Uint8Array(W * H * 4);
+      g.renderer.readRenderTargetPixels(rt, 0, 0, W, H, bytes);
+      for (let i = 0; i < bytes.length; i++) data[i] = bytes[i] / 255;
+    } else {
+      g.renderer.readRenderTargetPixels(rt, 0, 0, W, H, data);
+    }
 
     const aces = (x) => {
       const a = 2.51, b = 0.03, c = 2.43, d = 0.59, e = 0.14;

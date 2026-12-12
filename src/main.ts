@@ -150,6 +150,8 @@ function startGame(): void {
       }
       const tier = params.get('quality');
       if (tier !== null && isQualityTier(tier)) gameOptions.tier = tier as QualityTier;
+      const lut = params.get('luttype');
+      if (lut === 'float' || lut === 'half' || lut === 'byte') gameOptions.lutType = lut;
       const game = new Game(canvas, hud, gameOptions);
       boot.textContent = 'baking cloud volumes…';
       game.init();
@@ -159,6 +161,27 @@ function startGame(): void {
         // A handle for the screenshot tools: the scene's contents are the
         // thing worth checking while the art is still moving.
         (window as unknown as { game: unknown }).game = game;
+      }
+      if (params.has('diag')) {
+        // A phone the screenshot tools cannot reach reports its own health:
+        // which LUT type the probe picked, whether each pass's framebuffer
+        // is complete, what each pass's target reads. Sent back as a
+        // screenshot, it pinpoints the dead link without guessing.
+        const pre = document.createElement('pre');
+        pre.style.cssText =
+          'position:fixed;left:4px;bottom:4px;z-index:99;max-width:96vw;max-height:56vh;'
+          + 'overflow:auto;margin:0;padding:4px;font:10px/1.35 monospace;color:#7f7;'
+          + 'background:rgba(0,0,0,.65);pointer-events:none;white-space:pre;';
+        document.body.appendChild(pre);
+        // Every sky program has to have rendered once before the report
+        // means anything.
+        window.setTimeout(() => {
+          try {
+            pre.textContent = `v19 ${JSON.stringify(game.diagnoseSky(), null, 1)}`;
+          } catch (error) {
+            pre.textContent = `diagnose failed: ${String(error)}`;
+          }
+        }, 4000);
       }
       menu.classList.add('hidden');
       boot.classList.add('done');
