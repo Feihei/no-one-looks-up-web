@@ -1045,6 +1045,22 @@ export class SkyRenderer {
         return `error: ${String(error)}`;
       }
     };
+    // Reads back the canvas itself: reblits the last history frame into the
+    // default framebuffer and samples it in the same task, before the
+    // compositor can clear it. This separates "the chain never produced a
+    // frame" from "a frame was produced but never shows".
+    const canvasPixel = (): unknown => {
+      try {
+        this.quad.material = this.blitMat;
+        this.renderer.setRenderTarget(null);
+        this.renderer.render(this.quadScene, this.quadCamera);
+        const px = new Uint8Array(4);
+        gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
+        return Array.from(px.slice(0, 3));
+      } catch (error) {
+        return `error: ${String(error)}`;
+      }
+    };
     const debugInfo = gl.getExtension('WEBGL_debug_renderer_info');
     const rendererName = debugInfo
       ? String(gl.getParameter(debugInfo.UNMASKED_RENDERER_WEBGL))
@@ -1079,7 +1095,9 @@ export class SkyRenderer {
         cloud: pixel(this.cloudRT),
         resolve: pixel(this.resolveRT),
         scene: pixel(this.sceneRT),
+        history: pixel(this.historyRT[0]),
       },
+      canvas: canvasPixel(),
     };
     this.renderer.setRenderTarget(null);
     return report;

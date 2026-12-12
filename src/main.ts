@@ -198,10 +198,28 @@ function startGame(): void {
         // means anything.
         window.setTimeout(() => {
           try {
-            pre.textContent = `v20 ${JSON.stringify(game.diagnoseSky(), null, 1)}`
-              + (consoleErrors.length > 0
-                ? `\nconsole.error:\n${consoleErrors.join('\n---\n')}`
-                : '');
+            const d = game.diagnoseSky() as {
+              lutType?: string;
+              fbo?: Record<string, string>;
+              pixels?: Record<string, unknown>;
+              canvas?: unknown;
+            };
+            const v = (x: unknown): string => (Array.isArray(x) ? x.join(',') : String(x));
+            const px = d.pixels ?? {};
+            // Compact and composite-chain first: a phone screenshot clips,
+            // so the values that decide between the remaining hypotheses
+            // come on the first lines.
+            pre.textContent = [
+              `v21 lut=${d.lutType} canvas=${v(d.canvas)}`,
+              `cloud=${v(px.cloud)} resolve=${v(px.resolve)}`,
+              `scene=${v(px.scene)} hist=${v(px.history)}`,
+              `skyLut=${v(px.skyLut)} skyMs=${v(px.skyMs)}`,
+              `sunLut=${v(px.sunLut)}`,
+              `fbo=${Object.entries(d.fbo ?? {})
+                .map(([k, s]) => `${k}:${s}`)
+                .join(' ')}`,
+              consoleErrors.length > 0 ? `err:\n${consoleErrors.join('\n')}` : 'err: none',
+            ].join('\n');
           } catch (error) {
             pre.textContent = `diagnose failed: ${String(error)}`;
           }
