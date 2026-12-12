@@ -228,20 +228,19 @@ export class SkyRenderer {
 
     this.renderer = renderer;
 
-    // The LUT targets hold the sky's radiance. Full float rendering needs
-    // EXT_color_buffer_float, and filtering a float texture needs
-    // OES_texture_float_linear; mobile WebKit (iOS Safari, and the WeChat
-    // webview on iOS with it) ships WebGL2 without them. The float LUT passes
-    // then never render and every LUT stays black — which turns the sky black
-    // while the scene (half float targets) keeps working, the reported
-    // "sky is black on phones".
-    //
-    // The type is picked by *asking the GPU* for framebuffer completeness
-    // (the extension strings are not the whole truth on every driver):
-    // full float where it really renders — the desktop path stays exactly
-    // as tuned — then half float, which is renderable via
-    // EXT_color_buffer_half_float and filters linearly in core WebGL2, then
-    // 8-bit, which is always renderable. 8-bit quantizes the radiance into
+    // The LUT targets hold the sky's radiance, and they are sampled with a
+    // linear filter every frame afterwards — so a type has to be both
+    // renderable AND filterable. Rendering to float needs
+    // EXT_color_buffer_float; filtering a float texture needs
+    // OES_texture_float_linear, and Apple GPUs expose the first without the
+    // second. There the float LUTs render fine but every linear sample of
+    // them returns black (an incomplete texture): the sky and the clouds
+    // read black while the scene (half float targets, whose linear
+    // filtering is core WebGL2) keeps working — the reported "sky is black
+    // on phones". So float is taken only when both extensions exist and the
+    // probe renders; half float next (renderable via
+    // EXT_color_buffer_half_float, filterable in core WebGL2); then
+    // 8-bit, which is always both. 8-bit quantizes the radiance into
     // visible banding, but a striped sky beats a black one.
     this.lutTypeOverride = options.lutType;
     this.lutType = this.pickLutType();
@@ -969,6 +968,7 @@ export class SkyRenderer {
     };
     if (
       this.renderer.extensions.has('EXT_color_buffer_float') &&
+      this.renderer.extensions.has('OES_texture_float_linear') &&
       renders(THREE.FloatType)
     ) {
       return THREE.FloatType;
@@ -990,23 +990,29 @@ export class SkyRenderer {
    * and an 8-bit target comes back as unsigned bytes. The caller never has
    * to care which precision a target runs at.
    */
-  private readPixelsRGBA(rt: THREE.WebGLRenderTarget, width: number, height: number): Float32Array {
+  private readPixelsRGBA(
+    rt: THREE.WebGLRenderTarget,
+    width: number,
+    height: number,
+    x = 0,
+    y = 0,
+  ): Float32Array {
     const pixels = width * height * 4;
     const type = rt.texture.type;
     if (type === THREE.FloatType) {
       const data = new Float32Array(pixels);
-      this.renderer.readRenderTargetPixels(rt, 0, 0, width, height, data);
+      this.renderer.readRenderTargetPixels(rt, x, y, width, height, data);
       return data;
     }
     if (type === THREE.HalfFloatType) {
       const packed = new Uint16Array(pixels);
-      this.renderer.readRenderTargetPixels(rt, 0, 0, width, height, packed);
+      this.renderer.readRenderTargetPixels(rt, x, y, width, height, packed);
       const data = new Float32Array(pixels);
       for (let i = 0; i < pixels; i++) data[i] = THREE.DataUtils.fromHalfFloat(packed[i]);
       return data;
     }
     const bytes = new Uint8Array(pixels);
-    this.renderer.readRenderTargetPixels(rt, 0, 0, width, height, bytes);
+    this.renderer.readRenderTargetPixels(rt, x, y, width, height, bytes);
     const data = new Float32Array(pixels);
     for (let i = 0; i < pixels; i++) data[i] = bytes[i] / 255;
     return data;
@@ -1032,9 +1038,9 @@ export class SkyRenderer {
         return `error: ${String(error)}`;
       }
     };
-    const pixel = (rt: THREE.WebGLRenderTarget): unknown => {
+    const pixel = (rt: THREE.WebGLRenderTarget, x = 0, y = 0): unknown => {
       try {
-        return Array.from(this.readPixelsRGBA(rt, 1, 1).slice(0, 3), (v) => +v.toFixed(4));
+        return Array.from(this.readPixelsRGBA(rt, 1, 1, x, y).slice(0, 3), (v) => +v.toFixed(4));
       } catch (error) {
         return `error: ${String(error)}`;
       }
@@ -1065,9 +1071,11 @@ export class SkyRenderer {
         resolve: fbo(this.resolveRT),
       },
       pixels: {
-        skyLut: pixel(this.skyLutRT),
-        skyMs: pixel(this.skyMsRT),
-        sunLut: pixel(this.sunLutRT),
+        // The LUTs' corner texel points into the ground and is black even on
+        // a healthy sky; the probe reads mid-sky instead (45° up, due south).
+        skyLut: pixel(this.skyLutRT, SKY_LUT_WIDTH / 2, (SKY_LUT_HEIGHT * 3) / 4),
+        skyMs: pixel(this.skyMsRT, SKY_LUT_WIDTH / 2, (SKY_LUT_HEIGHT * 3) / 4),
+        sunLut: pixel(this.sunLutRT, SUN_LUT_WIDTH / 4, 0),
         cloud: pixel(this.cloudRT),
         resolve: pixel(this.resolveRT),
         scene: pixel(this.sceneRT),

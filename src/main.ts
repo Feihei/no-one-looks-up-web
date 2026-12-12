@@ -13,6 +13,27 @@ const menu = document.getElementById('menu') as HTMLElement;
 
 const params = new URLSearchParams(location.search);
 
+// Shader compile failures on a phone reach neither vConsole nor a remote
+// inspector; three.js reports every one through console.error, so a small
+// ring buffer around it lets the ?diag=1 overlay carry the actual error
+// text back as a screenshot. three resolves console.error at call time, so
+// patching it after the imports have run still catches them.
+const consoleErrors: string[] = [];
+const nativeConsoleError = console.error.bind(console);
+console.error = (...args: unknown[]): void => {
+  const text = args.map((a) => (typeof a === 'string' ? a : String(a))).join(' ');
+  // The compile report embeds the whole shader source; the diagnostic lines
+  // ("ERROR: 0:42: …") are the only part worth a phone screenshot.
+  const lines = text.split('\n').filter((line) => /ERROR|Info Log|Metal|GLSL|(shader|program)/i.test(line));
+  const report = (lines.length > 0 ? lines : [text])
+    .slice(0, 8)
+    .map((line) => (line.length > 200 ? `${line.slice(0, 200)}…` : line))
+    .join('\n');
+  consoleErrors.push(report);
+  if (consoleErrors.length > 8) consoleErrors.shift();
+  nativeConsoleError(...args);
+};
+
 /** The key the browser build keeps its save under. */
 const SAVE_KEY = 'no-one-web:save';
 const number = (key: string, fallback: number): number => {
@@ -177,7 +198,10 @@ function startGame(): void {
         // means anything.
         window.setTimeout(() => {
           try {
-            pre.textContent = `v19 ${JSON.stringify(game.diagnoseSky(), null, 1)}`;
+            pre.textContent = `v20 ${JSON.stringify(game.diagnoseSky(), null, 1)}`
+              + (consoleErrors.length > 0
+                ? `\nconsole.error:\n${consoleErrors.join('\n---\n')}`
+                : '');
           } catch (error) {
             pre.textContent = `diagnose failed: ${String(error)}`;
           }
