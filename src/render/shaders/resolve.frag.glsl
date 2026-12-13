@@ -32,15 +32,52 @@ uniform float uExposure;
 uniform float uSunIntensity;
 uniform float uFogDistance;
 uniform int uDebug;
+// The low tier's procedural cirrus: on, the volumetric march never runs.
+uniform float uNoiseClouds;
+uniform float uTime;
 
 const float SUN_RADIUS = 0.00465;
 const float MAX_SUN_ALTITUDE = 8000.0;
 
 const vec3 LUMA = vec3(0.2126, 0.7152, 0.0722);
 
+float hash21(vec2 p) {
+  p = fract(p * vec2(127.1, 311.7));
+  p += dot(p, p + 34.23);
+  return fract(p.x * p.y);
+}
+
+float vnoise(vec2 p) {
+  vec2 i = floor(p);
+  vec2 f = fract(p);
+  f = f * f * (3.0 - 2.0 * f);
+  float a = hash21(i);
+  float b = hash21(i + vec2(1.0, 0.0));
+  float c = hash21(i + vec2(0.0, 1.0));
+  float d = hash21(i + vec2(1.0, 1.0));
+  return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}
+
 vec3 sunColorAt(float altitude) {
   vec3 tr = texture(uSunLut, vec2(clamp(altitude / MAX_SUN_ALTITUDE, 0.0, 1.0), 0.5)).rgb;
   return tr * SUN_SCALE * uSunIntensity;
+}
+
+// A cheap procedural cirrus for the tiers that skip the volumetric march:
+// the view ray is projected onto a plane ~2.6 km up, and a small value-noise
+// fBm is thresholded into sparse, wind-stretched streaks. A few ALU ops per
+// pixel — no textures, no bake, no march.
+vec3 cirrusOver(vec3 dir, vec3 sky) {
+  if (uNoiseClouds <= 0.0 || dir.y < 0.04) return sky;
+  vec3 hit = uCameraPos + dir * (2600.0 / dir.y);
+  vec2 uv = hit.xz * 0.0006;
+  uv += vec2(uTime * 0.004, uTime * 0.001);
+  uv.y *= 0.35; // streaks stretched along the wind
+  float f = vnoise(uv) * 0.55 + vnoise(uv * 2.7) * 0.28 + vnoise(uv * 6.1) * 0.17;
+  float density = smoothstep(0.52, 0.78, f) * 0.5;
+  density *= smoothstep(0.04, 0.18, dir.y);
+  vec3 lit = sunColorAt(uAltitude) * 0.05 + sky * 1.45;
+  return mix(sky, lit, density);
 }
 
 // The sky's radiance in a direction, with the sun's disc added.
@@ -108,6 +145,7 @@ void main() {
   }
 
   vec3 sky = skyColor(dir);
+  vec3 skyBehind = cirrusOver(dir, sky);
 
   // The scene pass cleared to transparent black and the geometry wrote its
   // own alpha, so this is the fraction of the pixel the geometry covers: the
@@ -131,7 +169,7 @@ void main() {
   // marched below full resolution, so it is cut by the full-res coverage
   // rather than by its own half-res silhouette: that keeps the edge of every
   // building crisp and leaves no bright rim along it.
-  vec3 color = geometry + (1.0 - coverage) * (sky * cloud.a + cloud.rgb);
+  vec3 color = geometry + (1.0 - coverage) * (skyBehind * cloud.a + cloud.rgb);
 
   // The distant hills: three concentric ridge bands 640-840 m out, ported from
   // the Bevy build's `hills.rs`. A band follows the camera, so its bearing
@@ -162,6 +200,11 @@ void main() {
 
   color *= uExposure;
   // The tonemap works on linear radiance; the sRGB encode happens in the
-  // blit, after the temporal resolve.
-  fragColor = vec4(tonemap(color), 1.0);
+  // blit, after the temporal resolve. The hash dither hides the banding of
+  // the byte LUTs the low tier runs on: a couple of least significant bits
+  // there, half a bit on the full tiers where the LUTs are float and the
+  // march already breaks the bands up.
+  float dither = fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453);
+  float ditherAmp = uNoiseClouds > 0.0 ? 2.0 : 0.5;
+  fragColor = vec4(tonemap(color) + (dither - 0.5) / 255.0 * ditherAmp, 1.0);
 }

@@ -133,6 +133,15 @@ export interface SkyOptions {
   /** Weight of the history in the temporal resolve, 0 disables it. */
   temporalBlend?: number;
   /**
+   * Whether to run the volumetric cloud march.
+   *
+   * Off on the low tier: the sky is the analytic gradient from the LUTs plus
+   * a cheap procedural cirrus layer in the resolve, the march and the noise
+   * volume bake are skipped, and the LUTs drop to 8-bit — the only path
+   * observed to render cleanly on Apple-GPU WebKit (rounds 19-21).
+   */
+  volumetric?: boolean;
+  /**
    * Forces the LUT data type, skipping the capability probe.
    *
    * A diagnosis knob (`?luttype=half`): runs a specific path on any device,
@@ -184,7 +193,9 @@ export class SkyRenderer {
     -Math.cos(SUN_ELEVATION) * Math.cos(SUN_AZIMUTH),
   ).normalize();
 
-  private readonly options: Required<Omit<SkyOptions, 'onEnvironment' | 'lutType'>>;
+  private readonly options: Required<Omit<SkyOptions, 'onEnvironment' | 'lutType' | 'volumetric'>>;
+  /** Whether the cloud march runs (off on the low tier). */
+  private readonly volumetric: boolean;
 
   /** Not part of `options`: `Required<>` would turn it into a function. */
   private readonly onEnvironment: ((texture: THREE.Texture) => void) | undefined;
@@ -227,6 +238,7 @@ export class SkyRenderer {
     this.onEnvironment = options.onEnvironment;
 
     this.renderer = renderer;
+    this.volumetric = options.volumetric ?? true;
 
     // The LUT targets hold the sky's radiance, and they are sampled with a
     // linear filter every frame afterwards — so a type has to be both
@@ -261,9 +273,12 @@ export class SkyRenderer {
     this.sceneRT.texture.magFilter = THREE.LinearFilter;
 
     this.cloudRT = new THREE.WebGLRenderTarget(
-      Math.ceil(size.x * this.options.marchScale),
-      Math.ceil(size.y * this.options.marchScale),
-      { type: THREE.HalfFloatType, depthBuffer: false },
+      this.volumetric ? Math.ceil(size.x * this.options.marchScale) : 4,
+      this.volumetric ? Math.ceil(size.y * this.options.marchScale) : 4,
+      {
+        type: this.volumetric ? THREE.HalfFloatType : THREE.UnsignedByteType,
+        depthBuffer: false,
+      },
     );
     this.cloudRT.texture.minFilter = THREE.LinearFilter;
     this.cloudRT.texture.magFilter = THREE.LinearFilter;
@@ -482,6 +497,8 @@ export class SkyRenderer {
         uSkyLut: { value: this.skyMsRT.texture },
         uSunLut: { value: this.sunLutRT.texture },
         uHillRidge: { value: hillRidge },
+        uNoiseClouds: { value: this.volumetric ? 0 : 1 },
+        uTime: { value: 0 },
         // Each band's peak as the sine of its elevation: peak / radius.
         uHillPeak: {
           value: new THREE.Vector3(
@@ -824,10 +841,21 @@ export class SkyRenderer {
 
   /** Builds the noise volumes, the weather map and the sky LUTs. */
   init(): void {
-    this.generateVolume(this.baseNoiseRT, BASE_TEXELS, 0);
-    this.generateVolume(this.detailNoiseRT, DETAIL_TEXELS, 1);
-    this.computeWeatherThreshold();
-    this.updateWeather(new THREE.Vector3());
+    if (this.volumetric) {
+      this.generateVolume(this.baseNoiseRT, BASE_TEXELS, 0);
+      this.generateVolume(this.detailNoiseRT, DETAIL_TEXELS, 1);
+      this.computeWeatherThreshold();
+      this.updateWeather(new THREE.Vector3());
+    } else {
+      // The resolve reads the cloud target as premultiplied radiance +
+      // transmittance; cleared to black/1 it is a permanent "no cloud".
+      const prevColor = this.renderer.getClearColor(new THREE.Color());
+      const prevAlpha = this.renderer.getClearAlpha();
+      this.renderer.setClearColor(0x000000, 1);
+      this.renderer.setRenderTarget(this.cloudRT);
+      this.renderer.clear();
+      this.renderer.setClearColor(prevColor, prevAlpha);
+    }
 
     this.quad.material = this.skyLutMat;
     this.renderer.setRenderTarget(this.skyLutRT);
@@ -889,8 +917,11 @@ export class SkyRenderer {
     this.resolveMat.uniforms.uCameraForward.value.copy(
       this.cloudMat.uniforms.uCameraForward.value,
     );
+    this.resolveMat.uniforms.uTime.value = this.cloudMat.uniforms.uTime.value;
 
-    this.updateWeather(camera.position);
+    if (this.volumetric) {
+      this.updateWeather(camera.position);
+    }
 
     // The scene pass clears to transparent black: the alpha channel is then
     // the fraction of the pixel the geometry covers, and the resolve pass
@@ -905,9 +936,14 @@ export class SkyRenderer {
 
     this.renderer.setClearColor(clearColor, clearAlpha);
 
-    this.quad.material = this.cloudMat;
-    this.renderer.setRenderTarget(this.cloudRT);
-    this.renderer.render(this.quadScene, this.quadCamera);
+    // The cloud march only runs where the tier wants volumetric clouds; the
+    // resolve reads the cleared target (radiance 0, transmittance 1) — a
+    // permanent "no cloud" — otherwise.
+    if (this.volumetric) {
+      this.quad.material = this.cloudMat;
+      this.renderer.setRenderTarget(this.cloudRT);
+      this.renderer.render(this.quadScene, this.quadCamera);
+    }
 
     // The resolve lands in linear radiance; the temporal pass accumulates it.
     this.quad.material = this.resolveMat;
@@ -957,6 +993,10 @@ export class SkyRenderer {
       case 'byte':
         return THREE.UnsignedByteType;
     }
+    // Without the march there is no HDR lighting to preserve — the LUTs
+    // paint a gradient — and 8-bit textures filter reliably on every GPU,
+    // including the Apple ones that sample float/half incompletely.
+    if (!this.volumetric) return THREE.UnsignedByteType;
     const gl = this.renderer.getContext() as WebGL2RenderingContext;
     const renders = (type: THREE.TextureDataType): boolean => {
       const rt = new THREE.WebGLRenderTarget(4, 4, { type, depthBuffer: false });
@@ -1173,10 +1213,12 @@ export class SkyRenderer {
   resize(): void {
     const size = this.renderer.getDrawingBufferSize(new THREE.Vector2());
     this.sceneRT.setSize(size.x, size.y);
-    this.cloudRT.setSize(
-      Math.ceil(size.x * this.options.marchScale),
-      Math.ceil(size.y * this.options.marchScale),
-    );
+    if (this.volumetric) {
+      this.cloudRT.setSize(
+        Math.ceil(size.x * this.options.marchScale),
+        Math.ceil(size.y * this.options.marchScale),
+      );
+    }
     this.resolveRT.setSize(size.x, size.y);
     for (const rt of this.historyRT) rt.setSize(size.x, size.y);
     // The cloud pass clips its march by the block a march pixel covers, so it

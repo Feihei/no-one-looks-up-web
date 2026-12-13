@@ -24,6 +24,17 @@ export interface QualitySettings {
   resolutionScale: number;
   /** The crossed leaf cards one leaf cluster is drawn with. */
   treeCards: number;
+  /**
+   * Whether the sky runs the volumetric cloud march.
+   *
+   * Off on the low tier: phones render the analytic sky gradient plus a
+   * cheap procedural cirrus layer instead. The march is the whole frame
+   * budget, and on Apple-GPU WebKit the march and the scene pass have been
+   * observed to write NaN into their targets (rounds 19-21), while the
+   * 8-bit LUT path renders the gradient cleanly — so the low tier also
+   * drops to byte LUTs and skips the noise-volume bake entirely.
+   */
+  volumetricClouds: boolean;
 }
 
 const TIERS: Record<QualityTier, QualitySettings> = {
@@ -34,6 +45,7 @@ const TIERS: Record<QualityTier, QualitySettings> = {
     pixelRatio: 1,
     resolutionScale: 0.75,
     treeCards: 2,
+    volumetricClouds: false,
   },
   medium: {
     steps: 32,
@@ -42,6 +54,7 @@ const TIERS: Record<QualityTier, QualitySettings> = {
     pixelRatio: 1.25,
     resolutionScale: 1,
     treeCards: 3,
+    volumetricClouds: true,
   },
   high: {
     // 56 steps: below this the march's detail weight (detailWeight(dt) drops
@@ -54,6 +67,7 @@ const TIERS: Record<QualityTier, QualitySettings> = {
     pixelRatio: 1.5,
     resolutionScale: 1,
     treeCards: 4,
+    volumetricClouds: true,
   },
 };
 

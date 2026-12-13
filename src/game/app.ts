@@ -130,6 +130,7 @@ export class Game {
       steps: quality.steps,
       lightSteps: quality.lightSteps,
       marchScale: quality.marchScale,
+      volumetric: quality.volumetricClouds,
       lutType: options.lutType,
       cover: 0.5,
       // The ozone layer eats a good part of the green out of the sunlight on
