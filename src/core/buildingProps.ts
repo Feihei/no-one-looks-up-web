@@ -9,10 +9,10 @@
  *
  * | Style | What hangs on it |
  * |---|---|
- * | 老城 | 雨棚 awning, 空调外机 AC unit, 落水管 downspout, 烟囱 chimney |
- * | 旧公寓 | 阳台 balcony, 空调外机 grid, 落水管, 水箱 water tank, 楼梯间 stair bulkhead |
+ * | 老城 | 雨棚 awning, 空调外机 AC unit, 落水管 downspout, 烟囱 chimney, 电视天线 TV antenna |
+ * | 旧公寓 | 阳台 balcony, 空调外机 grid, 落水管, 水箱 water tank, 楼梯间 stair bulkhead, 太阳能热水器 solar heater |
  * | 旧厂房 | 冷却塔 cooling towers, 架子 a steel roof rack, 烟囱 a tall stack, 屋面通风口 vents |
- * | 城中村 | 雨棚 (more of them), 空调外机, 落水管, 烟囱, 外挂楼梯 external stair |
+ * | 城中村 | 雨棚 (more of them), 空调外机, 落水管, 烟囱, 外挂楼梯 external stair, 电视天线 TV antenna, 太阳能热水器 solar heater |
  *
  * # The props are position-keyed, never stream-keyed
  *
@@ -38,7 +38,7 @@
 import { BlockType } from './layoutGraph';
 import { facadeDims, type FacadeStyle } from './facade';
 import { Rng } from './rng';
-import { STAIR_HALF } from './stair';
+import { STAIR_HALF, STAIR_REACH } from './stair';
 
 /** What a facade or rooftop prop is. */
 export type BuildingPropKind =
@@ -63,7 +63,11 @@ export type BuildingPropKind =
   /** 冷却塔: a concrete cooling tower on a factory deck. */
   | 'cooling_tower'
   /** 架子: an open steel rack standing over a factory deck. */
-  | 'roof_frame';
+  | 'roof_frame'
+  /** 电视天线: a yagi mast on a ridge or a roof deck. */
+  | 'tv_antenna'
+  /** 太阳能热水器: a tilted collector and its tank on a roof deck. */
+  | 'solar_heater';
 
 /** One prop on a building. */
 export interface BuildingProp {
@@ -190,9 +194,9 @@ function edgeSpot(
   size: readonly [number, number, number],
   along: number,
   side: -1 | 1,
+  air = 0.9,
 ): { along: number; across: number } {
   const curb = 0.25;
-  const air = 0.9;
   const maxAlong = Math.max(0, l * 0.5 - curb - size[0] * 0.5 - air);
   const across = d * 0.5 - curb - size[2] * 0.5 - air;
   return {
@@ -320,6 +324,27 @@ export function planBuildingProps(building: PropBuilding): BuildingProp[] {
           variant: 0,
         });
       }
+      // 电视天线: a yagi mast on the ridge. It starts at the wall top and
+      // clears the tallest ridge variant, so it always reads above the
+      // roofline; the stove pipe keeps its own stretch of ridge.
+      if (rng.f32() < 0.35) {
+        const size: [number, number, number] = [rng.range(1.0, 1.4), rng.range(2.6, 3.4), 0.75];
+        let along = rng.range(-l * 0.38, l * 0.38);
+        for (const pipe of props) {
+          if (pipe.kind !== 'chimney') continue;
+          if (Math.abs(pipe.along - along) < 1.25) along = pipe.along + (along >= pipe.along ? 1.25 : -1.25);
+        }
+        if (Math.abs(along) < l * 0.45) {
+          push({
+            kind: 'tv_antenna',
+            along,
+            across: 0,
+            base: h,
+            size,
+            variant: rng.f32() < rustChance ? 1 : 0,
+          });
+        }
+      }
       break;
     }
     case 'apartment': {
@@ -399,6 +424,23 @@ export function planBuildingProps(building: PropBuilding): BuildingProp[] {
         ];
         const spot = roofSpot(rng, l, d, size);
         push({ kind: 'stair_box', ...spot, base: h, size, variant: 0 });
+      }
+      // 太阳能热水器: the tilted collector and its tank hug the parapet on
+      // the facade side, where the street can read them, clear of the tanks
+      // and the bulkhead.
+      if (rng.f32() < 0.45) {
+        const taken: DeckSpot[] = props
+          .filter((p) => p.kind === 'water_tank' || p.kind === 'stair_box')
+          .map((p) => ({ along: p.along, across: p.across, reach: deckReach(p.size) }));
+        const units = 1 + (rng.f32() < 0.3 ? 1 : 0);
+        for (let i = 0; i < units; i++) {
+          const size: [number, number, number] = [rng.range(1.5, 1.9), 1.05, rng.range(0.95, 1.15)];
+          // A small unit: half a metre from the curb, or the parapet hides it.
+          const spot = edgeSpot(l, d, size, rng.range(-l * 0.3, l * 0.3), -1, 0.35);
+          if (!deckIsFree(spot, size, taken)) continue;
+          taken.push({ ...spot, reach: deckReach(size) });
+          push({ kind: 'solar_heater', ...spot, base: h, size, variant: 0 });
+        }
       }
       break;
     }
@@ -563,6 +605,35 @@ export function planBuildingProps(building: PropBuilding): BuildingProp[] {
           const prop = props[i];
           if (prop.kind !== 'awning' && prop.kind !== 'ac_unit') continue;
           if (Math.abs(prop.along - u) < half + prop.size[0] * 0.5) props.splice(i, 1);
+        }
+      }
+      // The rooftop clutter: a TV antenna mast and a solar water heater on
+      // the deck, by the parapet where the lane can read them. The stair
+      // that lands here owns its corner of the deck.
+      const taken: DeckSpot[] = props
+        .filter((p) => p.kind === 'chimney' || p.kind === 'external_stair')
+        .map((p) => ({
+          along: p.along,
+          across: p.across,
+          reach: p.kind === 'external_stair' ? STAIR_REACH + 0.3 : deckReach(p.size),
+        }));
+      if (rng.f32() < 0.4) {
+        const size: [number, number, number] = [rng.range(1.0, 1.4), rng.range(2.4, 3.2), 0.75];
+        const spot = edgeSpot(l, d, size, rng.range(-l * 0.35, l * 0.35), -1);
+        if (deckIsFree(spot, size, taken)) {
+          taken.push({ ...spot, reach: deckReach(size) });
+          push({ kind: 'tv_antenna', ...spot, base: h, size, variant: rng.f32() < rustChance ? 1 : 0 });
+        }
+      }
+      if (rng.f32() < 0.55) {
+        const units = 1 + (rng.f32() < 0.25 ? 1 : 0);
+        for (let i = 0; i < units; i++) {
+          const size: [number, number, number] = [rng.range(1.5, 1.9), 1.05, rng.range(0.95, 1.15)];
+          // A small unit: half a metre from the curb, or the parapet hides it.
+          const spot = edgeSpot(l, d, size, rng.range(-l * 0.3, l * 0.3), -1, 0.35);
+          if (!deckIsFree(spot, size, taken)) continue;
+          taken.push({ ...spot, reach: deckReach(size) });
+          push({ kind: 'solar_heater', ...spot, base: h, size, variant: 0 });
         }
       }
       break;

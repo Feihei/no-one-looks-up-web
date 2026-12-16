@@ -529,6 +529,47 @@ describe('the facade props', () => {
     );
     expect(up.length).toBeGreaterThanOrEqual(12);
   });
+
+  it('tilts the solar collector and raises the antenna above the roofline', () => {
+    // Find a house that carries a heater and a house that carries a mast.
+    let heater: PlacedBuilding | null = null;
+    let mast: PlacedBuilding | null = null;
+    for (let i = 0; i < 80 && (!heater || !mast); i++) {
+      const house: PlacedBuilding = {
+        kind: BlockType.UrbanVillage,
+        blockId: 0,
+        x: 400.25 + i * 7.1,
+        z: 800.5,
+        width: 6,
+        depth: 6,
+        height: 9,
+        yaw: 0,
+      };
+      const kinds = planBuildingProps(house).map((p) => p.kind);
+      if (!heater && kinds.includes('solar_heater')) heater = house;
+      if (!mast && kinds.includes('tv_antenna')) mast = house;
+    }
+    expect(heater).not.toBeNull();
+    expect(mast).not.toBeNull();
+
+    const top = 9; // the snapped wall top of a 9 m house: three floors of 3 m
+    const geometry = buildBuildingPropsGeometry([heater!, mast!]);
+    const tris = triangles(geometry);
+
+    // The collector leans towards the street: its top face is the one whose
+    // normal points up and out of the block.
+    const tilted = tris.filter((t) => t.shading.y > 0.35 && t.shading.y < 0.9 && t.shading.z < -0.3);
+    expect(tilted.length).toBeGreaterThan(0);
+    // ... and it is wound with its normal, not against it: a prism wound
+    // inside out is culled from the street and the heater disappears.
+    for (const t of tilted) {
+      expect(t.winding.dot(t.shading)).toBeGreaterThan(0.9);
+    }
+
+    // The mast and the tank clear the 0.55 m parapet: the clutter is what
+    // cuts the skyline, and clutter hidden behind the parapet is no clutter.
+    expect(tris.some((t) => t.corners.some((c) => c.y > top + 0.6))).toBe(true);
+  });
 });
 
 describe('the bargeboard band', () => {

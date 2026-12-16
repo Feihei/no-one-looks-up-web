@@ -258,7 +258,9 @@ export class FixtureMesh {
    * Adds a prism: a (z, y) section extruded along the local x axis.
    *
    * The section is the cross-section of the 雨棚: a slab with a tilted outer
-   * edge, so the canvas sheds its rain towards the street.
+   * edge, so the canvas sheds its rain towards the street. The section may
+   * be any convex polygon -- the solar heater's tank is an octagon -- and
+   * the end caps fan around its first point.
    */
   addPrism(
     section: readonly (readonly [number, number])[],
@@ -267,24 +269,47 @@ export class FixtureMesh {
   ): void {
     const at = (c: readonly [number, number], x: number): [number, number, number] => [x, c[1], c[0]];
     const count = section.length;
-    // The end caps: the +x cap follows the section, the -x cap reverses it.
-    this.quadLocal(
-      at(section[0], x1),
-      at(section[1], x1),
-      at(section[2], x1),
-      at(section[3], x1),
-    );
-    this.quadLocal(
-      at(section[3], x0),
-      at(section[2], x0),
-      at(section[1], x0),
-      at(section[0], x0),
-    );
-    // The four swept faces, one per section edge.
+    if (count === 4) {
+      // The end caps: the +x cap follows the section, the -x cap reverses it.
+      this.quadLocal(
+        at(section[0], x1),
+        at(section[1], x1),
+        at(section[2], x1),
+        at(section[3], x1),
+      );
+      this.quadLocal(
+        at(section[3], x0),
+        at(section[2], x0),
+        at(section[1], x0),
+        at(section[0], x0),
+      );
+    } else {
+      // The same caps as a triangle fan around the section's first point.
+      for (let i = 1; i < count - 1; i++) {
+        this.capTri(at(section[0], x1), at(section[i], x1), at(section[i + 1], x1));
+        this.capTri(at(section[0], x0), at(section[i + 1], x0), at(section[i], x0));
+      }
+    }
+    // The swept faces, one per section edge.
     for (let i = 0; i < count; i++) {
       const a = section[i];
       const b = section[(i + 1) % count];
       this.quadLocal(at(a, x1), at(a, x0), at(b, x0), at(b, x1));
+    }
+  }
+
+  /** One triangle of a prism cap: the winding and the normal follow the mirror. */
+  private capTri(
+    a: [number, number, number],
+    b: [number, number, number],
+    c: [number, number, number],
+  ): void {
+    const world = [this.point(...a), this.point(...b), this.point(...c)];
+    const normal = faceNormal(world[0], world[1], world[2]);
+    if (this.mirrored) {
+      this.triWorld(world[0], world[2], world[1], [-normal[0], -normal[1], -normal[2]]);
+    } else {
+      this.triWorld(world[0], world[1], world[2], normal);
     }
   }
 

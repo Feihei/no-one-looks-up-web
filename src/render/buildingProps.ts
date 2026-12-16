@@ -40,6 +40,10 @@ const FIXTURE_AC: [number, number, number] = [0.078, 0.076, 0.07];
 const FIXTURE_CONCRETE: [number, number, number] = [0.07, 0.068, 0.062];
 /** The brick of a chimney. */
 const FIXTURE_BRICK: [number, number, number] = [0.066, 0.036, 0.026];
+/** The collector of a solar water heater: dark glass with a hint of blue. */
+const FIXTURE_SOLAR: [number, number, number] = [0.024, 0.028, 0.04];
+/** The tank of a solar water heater: the pale cylinder at its high edge. */
+const FIXTURE_TANK: [number, number, number] = [0.06, 0.058, 0.054];
 /** The two awning canvases: a faded red and a faded green. */
 const AWNING_CANVAS: readonly (readonly [number, number, number])[] = [
   [0.09, 0.038, 0.03],
@@ -303,6 +307,72 @@ function pushProp(
       // Two cross beams over the top, and the pipe lying on them.
       mesh.addBox([-halfX, sy - bar, -bar * 0.5], [halfX, sy, bar * 0.5]);
       mesh.addBox([-halfX, sy + 0.02, -0.18], [halfX, sy + 0.2, 0.18]);
+      break;
+    }
+    case 'tv_antenna': {
+      mesh.setFrame(origin, along, out);
+      mesh.mirrored = false;
+      mesh.color = prop.variant ? FIXTURE_RUSTED : FIXTURE_DARK;
+      const [sx, sy, sz] = prop.size;
+      // The mast, and the whip that crowns it.
+      const boomY = sy * 0.78;
+      mesh.addCylinder(0, 0, 0.04, 0.04, boomY);
+      mesh.addCylinder(0, 0, 0.016, 0.016, sy);
+      // The boom, and the fishbone rods across it: the comb that reads as a
+      // TV antenna against the sky. The rods thin out along the boom like
+      // the real thing -- directors ahead of the folded dipole.
+      const boom = sx * 0.5;
+      mesh.addBox([-boom, boomY - 0.017, -0.017], [boom, boomY + 0.017, 0.017]);
+      const rods = 5;
+      for (let i = 0; i < rods; i++) {
+        const x = -boom + (sx * i) / (rods - 1);
+        const half = sz * 0.5 * (1 - i * 0.12);
+        mesh.addBox([x - 0.017, boomY - 0.017, -half], [x + 0.017, boomY + 0.017, half]);
+      }
+      break;
+    }
+    case 'solar_heater': {
+      mesh.setFrame(origin, along, out);
+      mesh.mirrored = false;
+      const [sx, sy, sz] = prop.size;
+      // The collector: a dark tilted slab, its high edge into the block. The
+      // section's winding is the awning's seen from the other side, so the
+      // +x cap and the top face come out outward.
+      const run = sz * 0.9;
+      const rise = sy * 0.55;
+      const thick = 0.06;
+      const yLo = 0.3;
+      mesh.color = FIXTURE_SOLAR;
+      mesh.addPrism(
+        [
+          [0, yLo + thick],
+          [run, yLo + rise + thick],
+          [run, yLo + rise],
+          [0, yLo],
+        ],
+        -sx * 0.5,
+        sx * 0.5,
+      );
+      // The legs: a short pair under the low edge, a tall pair under the
+      // high one.
+      mesh.color = FIXTURE_DARK;
+      const leg = 0.05;
+      for (const x of [-sx * 0.5 + 0.12, sx * 0.5 - 0.17]) {
+        mesh.addBox([x, 0, 0.04], [x + leg, yLo, 0.04 + leg]);
+        mesh.addBox([x, 0, run - 0.09], [x + leg, yLo + rise, run - 0.09 + leg]);
+      }
+      // The tank: a horizontal cylinder on the collector's high edge. An
+      // octagon reads round in the silhouette and costs eight faces.
+      mesh.color = FIXTURE_TANK;
+      const radius = 0.19;
+      const tz = run - radius * 0.4;
+      const ty = yLo + rise + radius * 0.9;
+      const octagon: [number, number][] = [];
+      for (let i = 0; i < 8; i++) {
+        const angle = Math.PI / 2 - (i * Math.PI) / 4;
+        octagon.push([tz + Math.cos(angle) * radius, ty + Math.sin(angle) * radius]);
+      }
+      mesh.addPrism(octagon, -0.62, 0.62);
       break;
     }
   }

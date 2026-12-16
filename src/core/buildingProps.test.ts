@@ -11,6 +11,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { BlockType } from './layoutGraph';
+import { roofProfile, roofRise } from './roof';
 import {
   AC_DEPTH,
   APARTMENT_AC_CAP,
@@ -238,6 +239,78 @@ describe('the building props', () => {
         expect(prop.across).toBeGreaterThan(-building.depth * 0.5 - reach);
         expect(Math.abs(prop.along)).toBeLessThanOrEqual(building.width * 0.5 + 0.2);
       }
+    }
+  });
+
+  it('raises the TV antenna above the tallest ridge, clear of the stove pipe', () => {
+    const houses = row(BlockType.OldCity, 40, 6, 5, 6);
+    let masts = 0;
+    for (const building of houses) {
+      const top = wallTop(building);
+      const props = planBuildingProps(building);
+      for (const prop of props) {
+        if (prop.kind !== 'tv_antenna') continue;
+        masts++;
+        // The mast clears the tallest gable variant, so it always reads
+        // above the roofline instead of drowning in the slope.
+        expect(prop.base + prop.size[1]).toBeGreaterThan(top + roofRise(roofProfile('old_city'), 1));
+        // It stands on the ridge itself.
+        expect(prop.across).toBe(0);
+        // The stove pipe keeps its own stretch of ridge.
+        for (const pipe of props) {
+          if (pipe.kind !== 'chimney') continue;
+          expect(Math.abs(pipe.along - prop.along)).toBeGreaterThanOrEqual(1.2);
+        }
+      }
+    }
+    // A fixture some houses have, not a feature of the style.
+    expect(masts).toBeGreaterThan(0);
+    expect(masts).toBeLessThan(houses.length);
+  });
+
+  it('puts the rooftop clutter on the deck, clear of what is already there', () => {
+    // The village deck carries an antenna and a solar heater; the apartment
+    // deck carries solar heaters beside its tanks and bulkhead. All of them
+    // hug the parapet on the facade side, where the street can read them.
+    for (const [, buildings] of [
+      [BlockType.UrbanVillage, row(BlockType.UrbanVillage, 40, 7, 8, 9)],
+      [BlockType.Apartment, row(BlockType.Apartment, 12, 30, 13, 18)],
+    ] as const) {
+      let heaters = 0;
+      for (const building of buildings) {
+        const top = wallTop(building);
+        const face = -building.depth * 0.5;
+        const props = planBuildingProps(building);
+        const deck = props.filter(
+          (p) => p.kind === 'tv_antenna' || p.kind === 'solar_heater' || p.kind === 'water_tank' || p.kind === 'stair_box',
+        );
+        for (const prop of deck) {
+          if (prop.kind !== 'tv_antenna' && prop.kind !== 'solar_heater') continue;
+          heaters++;
+          // On the deck, by the parapet on the facade side, inside the
+          // footprint.
+          expect(prop.base).toBeCloseTo(top, 6);
+          expect(prop.across).toBeGreaterThan(face);
+          expect(prop.across).toBeLessThan(0);
+          expect(Math.abs(prop.along)).toBeLessThanOrEqual(building.width * 0.45);
+        }
+        // No new piece is drawn through another: the antenna and the heater
+        // keep clear of every deck prop by bounding circles. (The tank and
+        // the bulkhead never met this rule between themselves; pinning them
+        // now is a separate change.)
+        for (let i = 0; i < deck.length; i++) {
+          for (let j = i + 1; j < deck.length; j++) {
+            const a = deck[i];
+            const b = deck[j];
+            if (a.kind !== 'tv_antenna' && a.kind !== 'solar_heater' && b.kind !== 'tv_antenna' && b.kind !== 'solar_heater') continue;
+            const ra = 0.5 * Math.hypot(a.size[0], a.size[2]);
+            const rb = 0.5 * Math.hypot(b.size[0], b.size[2]);
+            expect(Math.hypot(a.along - b.along, a.across - b.across)).toBeGreaterThan(ra + rb);
+          }
+        }
+      }
+      expect(heaters).toBeGreaterThan(0);
+      expect(heaters).toBeLessThan(buildings.length * 2);
     }
   });
 });
