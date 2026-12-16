@@ -3,7 +3,7 @@ import { isQualityTier, type QualityTier } from './game/quality';
 import { TouchControls } from './game/touch';
 import { SkyLab } from './lab/app';
 import { type SaveData, parseSave, serializeSave } from './core/save';
-import { type Season, Season as SeasonEnum, SEASONS } from './core/season';
+import { DEFAULT_SEASON } from './core/season';
 
 const canvas = document.getElementById('view') as HTMLCanvasElement;
 const hud = document.getElementById('hud') as HTMLElement;
@@ -114,36 +114,12 @@ function readSave(): SaveData | null {
 /** The game: the walk itself. */
 function startGame(): void {
   const seedInput = document.getElementById('seed') as HTMLInputElement;
-  const seasonsRow = document.getElementById('seasons') as HTMLElement;
   const startButton = document.getElementById('start') as HTMLButtonElement;
   const resumeButton = document.getElementById('resume') as HTMLButtonElement;
   const clearButton = document.getElementById('clear') as HTMLButtonElement;
 
-  let season: Season = SeasonEnum.Summer;
   const saved = readSave();
-  if (saved) {
-    seedInput.value = String(saved.seed);
-    season = saved.season;
-  }
-
-  const labels: Record<Season, string> = {
-    [SeasonEnum.Spring]: '春',
-    [SeasonEnum.Summer]: '夏',
-    [SeasonEnum.Autumn]: '秋',
-    [SeasonEnum.Winter]: '冬',
-  };
-  const buttons = new Map<Season, HTMLButtonElement>();
-  for (const option of SEASONS) {
-    const button = document.createElement('button');
-    button.textContent = labels[option];
-    button.addEventListener('click', () => {
-      season = option;
-      for (const [key, other] of buttons) other.classList.toggle('active', key === option);
-    });
-    buttons.set(option, button);
-    seasonsRow.appendChild(button);
-  }
-  buttons.get(season)?.classList.add('active');
+  if (saved) seedInput.value = String(saved.seed);
 
   resumeButton.disabled = saved === null;
   clearButton.disabled = saved === null;
@@ -159,7 +135,9 @@ function startGame(): void {
       const seed = restore ? restore.seed : Number(seedInput.value) >>> 0;
       const gameOptions: GameOptions = {
         seed,
-        season: restore ? restore.season : season,
+        // The menu no longer picks a season: a fresh walk starts in the
+        // default one, a restored walk keeps the season it was saved with.
+        season: restore ? restore.season : DEFAULT_SEASON,
       };
       // The look angles are a debug hook, the way the lab takes them.
       if (params.has('pitch')) gameOptions.pitch = (number('pitch', 0) * Math.PI) / 180;

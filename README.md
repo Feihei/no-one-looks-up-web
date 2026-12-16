@@ -51,7 +51,7 @@
 | 右半屏拖拽 | 抬头（0.12°/px） |
 | 右下角按钮 | 加速 / 减速、陀螺仪抬头、小地图 |
 
-主菜单：填种子 → 选季节 → 开始行走。存档自动写进 localStorage，关掉页面也还在。
+主菜单：填种子 → 开始行走（新开局用默认的夏；行走中按 `1`–`4` 换季）。存档自动写进 localStorage，关掉页面也还在。
 
 ## 它怎么运转
 
@@ -275,7 +275,7 @@ Phone (detected by the **primary pointer** `(pointer: coarse)`; a laptop with a 
 | Right-half drag | Look up (0.12°/px) |
 | Bottom-right buttons | Faster / slower, gyroscope look, minimap |
 
-Main menu: type a seed → pick a season → start walking. The save is written to localStorage automatically and survives closing the page.
+Main menu: type a seed → start walking (a fresh walk uses the default summer; `1`–`4` swaps the season mid-walk). The save is written to localStorage automatically and survives closing the page.
 
 ## How it works
 
